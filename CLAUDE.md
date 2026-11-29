@@ -279,6 +279,9 @@ GPU 서버(GCP 서울 리전 L4/T4 할당량 1 — 프로젝트는 로컬 `gclou
 - **2회차 제출 준비**(2026-11-29, 사용자 결정): `weights/submission.pt` = `mix_lfm_mag_pcs05_ft_rir.pt`. `evaluate.py --round 2`(VM GPU, 로컬과 코드 지문 같음): **validation 3.511 / 13.46 dB, train 3.472 / 13.16 dB**(개선 폭 train +2.00, validation +2.12).
   `release.py`의 앙상블 재현 블록을 고쳤다(결합 방식·위상·PCS, 멤버별 시작 가중치·선택 근거·학습 설정·외부 데이터; `check_submission.py`는 멤버별 출처도 확인). README 본문의 "epoch 선택은 Validation만" 문장을 2회차에 맞게 수정. 내역서 `docs/ai_usage/round2.json`.
   **`check_submission.py`는 VM에서 돌린다**(사용자 지시: CPU 말고 GPU. 이 가중치는 CPU에서 파일당 약 39초): VM에 GitHub을 새로 clone한 폴더 + `docs/ai_usage/`·`docs/references.json` 복사 + `DATA_ROOT` + `--python`에 uv로 받은 Python 3.12(`~/.local/share/uv/python/cpython-3.12-linux-x86_64-gnu/bin/python3.12`).
+- **TAU 검증셋 첫 채점**(2026-11-29~30, 팀원 저장소 gaga00-gaga00/tiantian의 도구를 가져옴. TAU Urban Acoustic Scenes 2019 도시 소음 10장면, 학습에 쓴 적 없는 출처, ESC-50·Freesound와 무관). `data/tau/`(원래 SNR, 입력 1.754)·`data/taulow/`(−5/0 dB, 입력 1.135)는 VM에만 있다(원본 5묶음 8.7 GB 포함, 디스크 여유 6.6 GB). `samples.csv` sha256이 팀원 값과 같다(0246d225…, ccd82463…).
+  제출 후보 `mix_lfm_mag_pcs05_ft_rir.pt`: **tau 3.595 / SNR 13.51 dB, taulow 2.618 / 10.29 dB**(−5 dB 2.246, 0 dB 2.955). 공개 가중치 앙상블 `mix_lfm_mag_pcs05.pt`: tau 3.562, taulow 2.577. 차이 **+0.033(95 % 구간 +0.018~+0.050, 116개 개선·48개 악화) / +0.041(+0.030~+0.055, 127·37)**: 이어 학습의 이득이 ESC-50이 아닌 잡음에서도 남는다(새 잡음에서는 +0.056이었다).
+  tau는 validation(3.511)·새 잡음(3.659)과 같은 수준이라 처음 듣는 잡음 자체는 약점이 아니다. 약점은 낮은 SNR의 공항(taulow 1.90)·쇼핑몰(2.11)·보행자 거리(2.35)·도로(2.36)·지하철역(2.36), 강한 쪽은 버스(3.47)·지하철(3.19). 입력보다 나빠진 파일은 tau 0 %, taulow 0.6 %. `snrsweep`은 아직 만들지 않았다(사용자 결정: 나중에). `train.select_by`에는 tau를 넣지 않았다.
 - 학습 곡선의 모양: 60 epoch쯤 3.0, 80 epoch 이후 시간당 +0.03 이하, 막바지에 train만 오르고 validation이 멈춤.
   중단 조건은 `min_delta 0.01`, `patience 25`, `min_epochs 40`, `max_epochs 150`(사용자와 합의), 끝나면 VM 정지.
 

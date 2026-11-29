@@ -200,7 +200,12 @@ def main(argv=None) -> int:
                                     d["remix_prob"], d["remix_snr_db"], d["gain_db"],
                                     d["speed_factors"], d["speed_prob"],
                                     pool_noise, d["external_noise_prob"],
-                                    pool_speech, d["external_speech_prob"])
+                                    pool_speech, d["external_speech_prob"],
+                                    d["reverb_prob"], d["reverb_rt60"])
+        if d["reverb_prob"] > 0:
+            print(f"reverberation: {d['reverb_prob']:.0%} of the items, {len(train_items.rooms)} "
+                  f"room responses, RT60 {d['reverb_rt60'][0]}-{d['reverb_rt60'][1]} s, target = "
+                  "dry speech", flush=True)
         if pool_speech is not None:
             print(f"external speech: {len(pool_speech)} clips of {d['external_speech']} for "
                   f"{d['external_speech_prob']:.0%} of the remixed items", flush=True)

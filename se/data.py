@@ -23,10 +23,11 @@ from tempfile import TemporaryDirectory
 import numpy as np
 import soundfile as sf
 import torch
-from scipy.signal import resample_poly
+from scipy.signal import fftconvolve, resample_poly
 from torch.utils.data import Dataset
 
 from se import SAMPLE_RATE
+from se.rir import response_pool
 
 REPO = Path(__file__).resolve().parents[1]
 SPLITS = ("train", "validation")
@@ -216,6 +217,12 @@ class RemixedSpeech(Dataset):
     speech_prob instead of pair i's clean file, scaled to the power of pair i's
     clean file (so levels stay the course's; less if that would pass full scale). The noise is drawn as before.
 
+    With reverb_prob any item (as recorded or remixed) gets, with that probability, its speech
+    convolved with a room response from se/rir.py (RT60 uniform in reverb_rt60) before the
+    noise is added; the target stays the dry speech. The responses have their direct sound at
+    sample 0 with value 1, so the dry speech is inside the input unchanged and undelayed. The
+    noise and its level are as without reverberation (SNR counts the dry speech).
+
     Nothing is written to disk; the draws come from torch's global generator,
     so train.py's seed reproduces them. Only train data is used: the noise
     recordings are the same, their combinations, levels and the voices vary.
@@ -224,8 +231,13 @@ class RemixedSpeech(Dataset):
     def __init__(self, base: PairedSpeech, segment_samples: int = 0, remix_prob: float = 0.0,
                  snr_db=(-5.0, 20.0), gain_db=(0.0, 0.0), speed_factors=(), speed_prob: float = 0.0,
                  external_noise: torch.Tensor | None = None, external_prob: float = 0.0,
-                 external_speech: torch.Tensor | None = None, speech_prob: float = 0.0):
+                 external_speech: torch.Tensor | None = None, speech_prob: float = 0.0,
+                 reverb_prob: float = 0.0, reverb_rt60=(0.2, 0.6)):
         n = base.waveforms.shape[-1]
+        if not 0 <= reverb_prob <= 1:
+            raise ValueError("reverb_prob is a probability")
+        self.reverb_prob = reverb_prob
+        self.rooms = response_pool(reverb_rt60) if reverb_prob > 0 else []
         if not 0 <= speech_prob <= 1 or (speech_prob > 0 and (
                 external_speech is None or remix_prob <= 0 or external_speech.shape[-1] < n)):
             raise ValueError("speech_prob needs remix_prob > 0 and an external_speech pool of "
@@ -291,7 +303,15 @@ class RemixedSpeech(Dataset):
         if room < 0:
             return torch.nn.functional.pad(x, (0, -room))
         a = self._randint(room + 1)
-        return x[a:a + self.segment]
+        return x[..., a:a + self.segment]
+
+    def _reverberate(self, clean: torch.Tensor) -> torch.Tensor:
+        """[clean, clean in a random room] when this item is drawn for reverberation, else clean."""
+        if self.reverb_prob <= 0 or float(torch.rand(())) >= self.reverb_prob:
+            return clean
+        h = self.rooms[self._randint(len(self.rooms))]
+        wet = fftconvolve(clean.numpy().astype(np.float64), h)[:clean.shape[-1]]
+        return torch.stack([clean, torch.from_numpy(wet).float()])
 
     def _remixed(self, i: int):
         clean = self.base.waveforms[i, 1]
@@ -305,7 +325,8 @@ class RemixedSpeech(Dataset):
             clean = torch.from_numpy(resample_poly(
                 clean.numpy().astype(np.float64), ratio.denominator, ratio.numerator)).float()
             power = clean.double().pow(2).mean()
-        clean_seg = self._segment(clean)
+        clean_seg = self._segment(self._reverberate(clean))     # [2, segment] if reverberated
+        clean_seg, speech_seg = (clean_seg, clean_seg) if clean_seg.dim() == 1 else clean_seg
         if self.external is not None and float(torch.rand(())) < self.external_prob:
             j = self._randint(len(self.external))
             noise, noise_power = self.external[j], self.external_power[j]
@@ -319,7 +340,7 @@ class RemixedSpeech(Dataset):
             noise = self._segment(noise)
         snr = self._uniform(*self.snr_db)
         scale = torch.sqrt(power / (noise_power * 10 ** (snr / 10)))
-        return clean_seg + noise * scale.float(), clean_seg
+        return speech_seg + noise * scale.float(), clean_seg
 
     def __getitem__(self, i):
         if self.remix_prob > 0 and float(torch.rand(())) < self.remix_prob \
@@ -329,6 +350,9 @@ class RemixedSpeech(Dataset):
             noisy, clean = self.base.waveforms[i]
             a = self._randint(noisy.shape[-1] - self.segment + 1)
             noisy_seg, clean_seg = noisy[a:a + self.segment], clean[a:a + self.segment]
+            both = self._reverberate(clean)
+            if both.dim() == 2:                       # recorded noise + reverberated speech
+                noisy_seg = noisy_seg - clean_seg + both[1, a:a + self.segment]
         gain = 10 ** (self._uniform(*self.gain_db) / 20)
         peak = float(noisy_seg.abs().max()) * gain
         if peak > 0.99:                               # keep the mixture inside full scale

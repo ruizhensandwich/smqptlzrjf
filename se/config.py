@@ -60,6 +60,9 @@ DATA_DEFAULTS = {
     "external_noise_prob": 0.0,      # share of remixed items whose noise comes from that pool
     "external_speech": "",           # "" | "zeroth": clean speech pool that is not course data
     "external_speech_prob": 0.0,     # share of remixed items whose speech comes from that pool
+    "reverb_prob": 0.0,              # share of all items whose speech is reverberated (se/rir.py);
+                                     # the target stays the dry speech
+    "reverb_rt60": [0.2, 0.6],       # RT60 range in seconds of those room responses (uniform)
 }
 
 DEFAULTS = {
@@ -127,6 +130,9 @@ def validate(cfg: dict) -> dict:
     if d["external_speech"] not in ("", *EXTERNAL_SPEECH) or not 0 <= d["external_speech_prob"] <= 1             or (d["external_speech_prob"] > 0 and not (d["external_speech"] and d["remix_prob"] > 0)):
         raise ValueError(f"data: external_speech is '' or one of {sorted(EXTERNAL_SPEECH)}; "
                          "external_speech_prob needs it and remix_prob > 0")
+    if not 0 <= d["reverb_prob"] <= 1 or len(d["reverb_rt60"]) != 2             or not 0.05 <= d["reverb_rt60"][0] <= d["reverb_rt60"][1] <= 2:
+        raise ValueError("data: 0 <= reverb_prob <= 1 and reverb_rt60 is [low, high] within "
+                         "[0.05, 2] seconds")
     if d["segment_seconds"] < 0 or not 0 <= d["remix_prob"] <= 1 or \
             d["remix_snr_db"][0] > d["remix_snr_db"][1] or d["gain_db"][0] > d["gain_db"][1]:
         raise ValueError("data: segment_seconds >= 0, 0 <= remix_prob <= 1, ranges are [low, high]")

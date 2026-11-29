@@ -55,6 +55,9 @@ GPU 서버(GCP 서울 리전 L4/T4 할당량 1 — 프로젝트는 로컬 `gclou
 | 어려운 검증셋 만들기 / 채점 | `python tools/make_hardset.py` → `data/hard/` (validation 말소리 164개 × 4묶음: lowsnr·newlow·babble·reverb, ESC-50 fold 5와 Zeroth 제외 화자 10명 필요) / `python evaluate.py --weights W --split hard --tag T --no-board` (묶음별 한 줄) |
 | 외부 잡음 풀(학습용, ESC-50 fold 1~4) | `python tools/make_external_noise.py [--fetch]` → `data/external/esc50/train_noise_16k.npy` (설정 `data.external_noise`, `data.external_noise_prob`) |
 | 외부 음성 풀(학습용 clean, Zeroth-Korean) | `python tools/make_external_speech.py [--min-range-db 45 --per-speaker 60]` → `data/external/zeroth/train_speech_16k.npy` + `speakers.csv` (설정 `data.external_speech`, `data.external_speech_prob`). 원본은 VM의 `data/external/zeroth/full/`에만 있다 |
+| 처음 듣는 잡음 검증셋(TAU Urban Acoustic Scenes 2019, 비상업 학술용, **학습에 절대 쓰지 않음**; 팀원 저장소 gaga00-gaga00/tiantian에서 가져옴 2026-11-29) | `python tools/make_tau_split.py --fetch` → `data/tau/`(원래 SNR) / `--low` → `data/taulow/`(−5/0 dB) / `--list`. 10장면 164개, 원본 묶음 약 8.7 GB(VM). 채점 `evaluate.py --split tau\|taulow --no-board` (장면별 한 줄) |
+| 같은 말소리·잡음의 SNR 곡선(과제 잡음 대 TAU, −5~15 dB, 1,640개) | `python tools/make_snr_sweep.py` → `data/snrsweep/`, 채점 `evaluate.py --split snrsweep --no-board` |
+| 처음 듣는 잡음 비교표(validation·새 잡음·tau·taulow·어려운, 짝지은 차이 95 % 구간) | `python tools/robustness_report.py --model 이름=가중치 ... --ref 이름 [--out results/robustness.md]` (각 split을 먼저 채점) |
 | 모델 비교표 (모든 모델의 PESQ·장단점) | `python tools/model_board.py` → `results/model_board.md` |
 | 스펙트로그램·청취 비교 | `python tools/spectrogram.py --models runs/<A> runs/<B> [--pick diverse\|worst\|best --n 4]` / `<segment_id> ...` / `--noisy any.wav [--clean ref.wav]` → `results/listening/<time>/index.html` (학생 녹음 포함: git 제외·공개 금지) |
 | 두 실행 비교 | `python compare.py <runA> <runB> [--split train]` |

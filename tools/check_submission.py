@@ -150,17 +150,23 @@ def readme_problems(readme: str, team: str | None, round_no: int, weights: dict 
                        ("선택 가중치의 검증 점수", "Validation 평가 결과")):
         if need not in readme:
             problems.append(f"README에 {what} 없음 ('{need}')")
-    init = weights.get("init_weights")
-    if init and (f"`{init}`" not in readme or "라이선스" not in readme):
-        problems.append(f"사전학습 가중치 {init}에서 이어 학습했는데 README에 그 파일의 출처·버전·라이선스가 없음 "
-                        "('사용한 공개 코드' 표에 추가)")
+    parts = [weights] + list(weights.get("members") or [])       # an ensemble: each member too
+    for part in parts:
+        init = part.get("init_weights")
+        if init and (f"`{init}`" not in readme or "라이선스" not in readme):
+            problems.append(f"사전학습 가중치 {init}에서 이어 학습했는데 README에 그 파일의 출처·버전·라이선스가 없음 "
+                            "('사용한 공개 코드' 표에 추가)")
+    for part in parts[1:]:
+        if not part.get("trained_here") and f"`{part.get('file')}`" not in readme:
+            problems.append(f"앙상블 멤버 {part.get('file')}(공개 가중치)의 출처가 README에 없음")
     if weights.get("model") not in (None, "mask_cnn") and "사용한 공개 코드" not in readme:
         problems.append(f"모델 {weights.get('model')}의 출처·버전·적용 방식이 README에 없음 ('사용한 공개 코드' 표)")
-    ts = weights.get("train_settings") or {}
-    for key in ("data.external_noise", "data.external_speech"):
-        name = ts.get(key)
-        if name and (OUTSIDE_DATA.get(name, name) not in readme or "사용 범위" not in readme):
-            problems.append(f"외부 데이터 {name}의 출처·사용 범위·학습/검증 활용이 README 외부 데이터 표에 없음")
+    for part in parts:
+        ts = part.get("train_settings") or {}
+        for key in ("data.external_noise", "data.external_speech"):
+            name = ts.get(key)
+            if name and (OUTSIDE_DATA.get(name, name) not in readme or "사용 범위" not in readme):
+                problems.append(f"외부 데이터 {name}의 출처·사용 범위·학습/검증 활용이 README 외부 데이터 표에 없음")
     return problems
 
 

@@ -1,0 +1,108 @@
+{
+  "run_id": "20261129-141938_round2",
+  "split": "train",
+  "files": 1296,
+  "subset": "all",
+  "methods": [
+    "noisy_input",
+    "submission"
+  ],
+  "weights": "weights/submission.pt",
+  "weights_sha": "a927dd9d061e",
+  "model": "ensemble",
+  "model_args": {
+    "members": [
+      {
+        "model": "tflocoformer",
+        "model_args": {
+          "level": "proj"
+        },
+        "weight": 0.5
+      },
+      {
+        "model": "mossformer_gan_se",
+        "model_args": {},
+        "weight": 0.2
+      },
+      {
+        "model": "mpsenet",
+        "model_args": {
+          "n_fft": 400,
+          "hop": 100,
+          "win": 400,
+          "dense_channel": 64,
+          "num_tsblocks": 4,
+          "n_heads": 4,
+          "beta": 2.0,
+          "compress_factor": 0.3,
+          "source_axes": true
+        },
+        "weight": 0.3
+      }
+    ],
+    "combine": "mag",
+    "phase_member": 0,
+    "pcs": 0.5
+  },
+  "checkpoint_meta": {
+    "source": "ensemble: 0.5 x weights/candidates/tflocoformer_v8.pt + 0.2 x weights/pretrained/mossformergan_se16k.pt + 0.3 x weights/candidates/mpsenet_ft_esc_pdisc_metric02_rir_ema.pt [STFT magnitude mean, phase of member 1, PCS strength 0.5]",
+    "members": [
+      {
+        "file": "weights/candidates/tflocoformer_v8.pt",
+        "model": "tflocoformer",
+        "weight": 0.5,
+        "source": "TF-Locoformer, MERL's published DNS Challenge (Interspeech 2020) checkpoint: https://github.com/merlresearch/tf-locoformer (Apache-2.0), egs2/dns_ins20/enh1/exp/enh_train_enh_tflocoformer_raw/valid.loss.ave_5best.pth (Git LFS, 59,972,116 bytes, sha256 6ffa518f2b73bed289e38349366eb777c94b9130acc32bf4c085cb049d9d1666). Taken from a teammate's noise_reduction_deep_v8.zip (member 'dns_head.pt'); all 174 tensors checked bit-identical to the published file on 2026-11-26. Used as is (no fine-tuning).",
+        "run_id": null,
+        "seed": null,
+        "best_epoch": null,
+        "best_val_pesq": null,
+        "epochs_completed": null,
+        "stop_reason": null,
+        "elapsed_seconds": null,
+        "config_path": null,
+        "parameters": 14973346,
+        "model_args_added": {
+          "level": "proj"
+        }
+      },
+      {
+        "file": "weights/pretrained/mossformergan_se16k.pt",
+        "model": "mossformer_gan_se",
+        "weight": 0.2,
+        "source": "ClearerVoice-Studio MossFormerGAN_SE_16K (huggingface.co/alibabasglab/MossFormerGAN_SE_16K rev dcb1b20, last_best_checkpoint.pt, Apache-2.0), weights unchanged, generator only; trained by its authors on DNS-4, WHAM!, internal data with 30 % reverberant mixtures",
+        "run_id": null,
+        "seed": null,
+        "best_epoch": 7,
+        "best_val_pesq": null,
+        "epochs_completed": null,
+        "stop_reason": null,
+        "elapsed_seconds": null,
+        "config_path": null,
+        "parameters": 3128639
+      },
+      {
+        "file": "weights/candidates/mpsenet_ft_esc_pdisc_metric02_rir_ema.pt",
+        "model": "mpsenet",
+        "weight": 0.3,
+        "source": null,
+        "run_id": "20261129-043018_ft_rir",
+        "seed": 1234,
+        "best_epoch": 38,
+        "best_val_pesq": 3.3291003645920174,
+        "epochs_completed": null,
+        "stop_reason": null,
+        "elapsed_seconds": null,
+        "config_path": "configs/mpsenet_ft_esc_pdisc_metric02_rir.json",
+        "parameters": 2263372
+      }
+    ],
+    "parameters": 20365357
+  },
+  "code_fingerprint": "cd021d39918c",
+  "device": "cuda",
+  "torch": "2.14.1+cu130",
+  "python": "3.10.12",
+  "scored_as": "written PCM_16, read back",
+  "rtf": 0.2523,
+  "note": ""
+}

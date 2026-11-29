@@ -276,6 +276,9 @@ GPU 서버(GCP 서울 리전 L4/T4 할당량 1 — 프로젝트는 로컬 `gclou
   **승자 = 실험 8 EMA, 제출 후보 = `weights/candidates/mix_lfm_mag_pcs05_ft_rir.pt`(78.18 MB), `weights/submission.pt`도 이 파일로 교체**(이전 = `mpsenet_esc_ep100.pt`). 히든 테스트에 잔향이 없다면 실험 6 EMA가 0.004쯤 낫다(되돌리려면 M 자리에 `mpsenet_ft_esc_pdisc_metric02_ema.pt`로 `make_ensemble.py`).
   교체 뒤 점검: 네트워크 없이 `denoise.py` 10개 처리, 이름·16 kHz·모노·48,000 표본·PCM_16 유지, NaN 없음, VM 출력과 16비트 최대 2단계 차, CPU 파일당 약 39초·GPU 약 0.8초, pytest 80개. **회차 기록(`evaluate.py --round 2`, `release.py`, 내역서)은 아직 안 했다.** 제출 때 README에 ESC-50 fold 1~4(학습), SEMamba 판별기(시작 가중치), 공개 가중치 세 개의 출처가 들어가는지 확인한다.
   청음 파일은 `results/listening/stage5_rir/`(git 제외). MP-SENet 튜닝은 여기서 끝, 다음은 TF-Locoformer와 새 구조(사용자 결정).
+- **2회차 제출 준비**(2026-11-29, 사용자 결정): `weights/submission.pt` = `mix_lfm_mag_pcs05_ft_rir.pt`. `evaluate.py --round 2`(VM GPU, 로컬과 코드 지문 같음): **validation 3.511 / 13.46 dB, train 3.472 / 13.16 dB**(개선 폭 train +2.00, validation +2.12).
+  `release.py`의 앙상블 재현 블록을 고쳤다(결합 방식·위상·PCS, 멤버별 시작 가중치·선택 근거·학습 설정·외부 데이터; `check_submission.py`는 멤버별 출처도 확인). README 본문의 "epoch 선택은 Validation만" 문장을 2회차에 맞게 수정. 내역서 `docs/ai_usage/round2.json`.
+  **`check_submission.py`는 VM에서 돌린다**(사용자 지시: CPU 말고 GPU. 이 가중치는 CPU에서 파일당 약 39초): VM에 GitHub을 새로 clone한 폴더 + `docs/ai_usage/`·`docs/references.json` 복사 + `DATA_ROOT` + `--python`에 uv로 받은 Python 3.12(`~/.local/share/uv/python/cpython-3.12-linux-x86_64-gnu/bin/python3.12`).
 - 학습 곡선의 모양: 60 epoch쯤 3.0, 80 epoch 이후 시간당 +0.03 이하, 막바지에 train만 오르고 validation이 멈춤.
   중단 조건은 `min_delta 0.01`, `patience 25`, `min_epochs 40`, `max_epochs 150`(사용자와 합의), 끝나면 VM 정지.
 

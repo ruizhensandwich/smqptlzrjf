@@ -88,6 +88,164 @@
       "commit": "b922a40b72d986e68298f49b71c03c94ca812bc4",
       "submitted_at": "2026-11-25",
       "leaderboard": null
+    },
+    {
+      "round": 2,
+      "tag": "submission-2",
+      "weights": {
+        "model": "ensemble",
+        "model_args": {
+          "combine": "mag",
+          "phase_member": 0,
+          "pcs": 0.5
+        },
+        "init_weights": "",
+        "init_source": null,
+        "parameters": 20365357,
+        "loss": null,
+        "seed": null,
+        "epochs_completed": null,
+        "best_epoch": null,
+        "stop_reason": null,
+        "best_val_pesq_training": null,
+        "config_path": null,
+        "overrides": [],
+        "run_id": null,
+        "device": null,
+        "torch": null,
+        "source": "ensemble: 0.5 x weights/candidates/tflocoformer_v8.pt + 0.2 x weights/pretrained/mossformergan_se16k.pt + 0.3 x weights/candidates/mpsenet_ft_esc_pdisc_metric02_rir_ema.pt [STFT magnitude mean, phase of member 1, PCS strength 0.5]",
+        "members": [
+          {
+            "file": "weights/candidates/tflocoformer_v8.pt",
+            "model": "tflocoformer",
+            "weight": 0.5,
+            "source": "TF-Locoformer, MERL's published DNS Challenge (Interspeech 2020) checkpoint: https://github.com/merlresearch/tf-locoformer (Apache-2.0), egs2/dns_ins20/enh1/exp/enh_train_enh_tflocoformer_raw/valid.loss.ave_5best.pth (Git LFS, 59,972,116 bytes, sha256 6ffa518f2b73bed289e38349366eb777c94b9130acc32bf4c085cb049d9d1666). Taken from a teammate's noise_reduction_deep_v8.zip (member 'dns_head.pt'); all 174 tensors checked bit-identical to the published file on 2026-11-26. Used as is (no fine-tuning).",
+            "run_id": null,
+            "seed": null,
+            "best_epoch": null,
+            "best_val_pesq": null,
+            "epochs_completed": null,
+            "stop_reason": null,
+            "elapsed_seconds": null,
+            "config_path": null,
+            "parameters": 14973346,
+            "model_args_added": {
+              "level": "proj"
+            }
+          },
+          {
+            "file": "weights/pretrained/mossformergan_se16k.pt",
+            "model": "mossformer_gan_se",
+            "weight": 0.2,
+            "source": "ClearerVoice-Studio MossFormerGAN_SE_16K (huggingface.co/alibabasglab/MossFormerGAN_SE_16K rev dcb1b20, last_best_checkpoint.pt, Apache-2.0), weights unchanged, generator only; trained by its authors on DNS-4, WHAM!, internal data with 30 % reverberant mixtures",
+            "run_id": null,
+            "seed": null,
+            "best_epoch": 7,
+            "best_val_pesq": null,
+            "epochs_completed": null,
+            "stop_reason": null,
+            "elapsed_seconds": null,
+            "config_path": null,
+            "parameters": 3128639
+          },
+          {
+            "file": "weights/candidates/mpsenet_ft_esc_pdisc_metric02_rir_ema.pt",
+            "model": "mpsenet",
+            "weight": 0.3,
+            "source": null,
+            "run_id": "20261129-043018_ft_rir",
+            "seed": 1234,
+            "best_epoch": 38,
+            "best_val_pesq": 3.3291003645920174,
+            "epochs_completed": null,
+            "stop_reason": null,
+            "elapsed_seconds": null,
+            "config_path": "configs/mpsenet_ft_esc_pdisc_metric02_rir.json",
+            "parameters": 2263372,
+            "trained_here": true,
+            "init_weights": "weights/pretrained/mpsenet_dns.pt",
+            "init_source": "yxlu-0102/MP-SENet best_ckpt/g_best_dns (MIT), unchanged weights",
+            "selection": "학습 중 newnoise + hard:newlow 평균 PESQ-WB가 가장 높은 epoch (0 epoch = 시작 가중치 그대로 포함)",
+            "train_settings": {
+              "batch_size": 4,
+              "lr": 0.0001,
+              "adam_betas": [
+                0.8,
+                0.99
+              ],
+              "weight_decay": 0.01,
+              "max_epochs": 40,
+              "min_epochs": 10,
+              "patience": 10,
+              "min_delta": 0.01,
+              "lr_factor": 0.5,
+              "lr_patience": 5,
+              "min_lr": 1e-05,
+              "optimizer": "adamw",
+              "scheduler": "exponential",
+              "lr_gamma": 0.99,
+              "select_by": [
+                "newnoise",
+                "hard:newlow"
+              ],
+              "ema_decay": 0.999,
+              "discriminator": "metric",
+              "init_discriminator": "weights/pretrained/metric_discriminator_semamba.pt",
+              "loss_weights": {
+                "metric": 0.2
+              },
+              "data.segment_seconds": 2.0,
+              "data.remix_prob": 0.5,
+              "data.remix_snr_db": [
+                -5.0,
+                20.0
+              ],
+              "data.gain_db": [
+                0.0,
+                0.0
+              ],
+              "data.speed_factors": [],
+              "data.speed_prob": 0.0,
+              "data.external_noise": "esc50",
+              "data.external_noise_prob": 0.5,
+              "data.external_speech": "",
+              "data.external_speech_prob": 0.0,
+              "data.reverb_prob": 0.3,
+              "data.reverb_rt60": [
+                0.2,
+                0.6
+              ]
+            },
+            "ema": true,
+            "select_pesq": 3.0463841761030803,
+            "torch": "2.14.1+cu130",
+            "device": "cuda"
+          }
+        ],
+        "selection": null,
+        "train_settings": {},
+        "weights_mb": 78.18
+      },
+      "results": "results/submissions/round2/",
+      "validation": {
+        "files": 164,
+        "pesq": 3.5114,
+        "snr_db": 13.458,
+        "noisy_pesq": 1.3947,
+        "noisy_snr_db": 9.634
+      },
+      "train": {
+        "files": 1296,
+        "pesq": 3.4722,
+        "snr_db": 13.161,
+        "noisy_pesq": 1.4704,
+        "noisy_snr_db": 9.691
+      },
+      "code_fingerprint": "cd021d39918c",
+      "method_summary": "공개 사전학습 모델 3개 섞기(TF-Locoformer 0.5 + MossFormerGAN 0.2 + MP-SENet 0.3, STFT 크기 평균) + PCS 0.5. MP-SENet은 DNS 공개 가중치에서 이어 학습(ESC-50 fold 1~4 잡음, 잔향 증강)",
+      "commit": null,
+      "submitted_at": null,
+      "leaderboard": null
     }
   ]
 }

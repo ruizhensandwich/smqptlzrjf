@@ -62,19 +62,72 @@ def require_fingerprint(n: int) -> dict:
     return res
 
 
+SETTING_KEYS = ("batch_size", "lr", "adam_betas", "weight_decay", "max_epochs", "min_epochs",
+                "patience", "min_delta", "lr_factor", "lr_patience", "min_lr", "optimizer",
+                "scheduler", "lr_gamma", "select_by", "ema_decay", "discriminator",
+                "init_discriminator", "loss_weights", "data.segment_seconds", "data.remix_prob",
+                "data.remix_snr_db", "data.gain_db", "data.speed_factors", "data.speed_prob",
+                "data.external_noise", "data.external_noise_prob", "data.external_speech",
+                "data.external_speech_prob", "data.reverb_prob", "data.reverb_rt60")
+# settings added after round 1: left out while switched off, so older rounds read as before
+NEWER_KEYS = ("select_by", "ema_decay", "init_discriminator", "loss_weights",
+              "data.reverb_prob", "data.reverb_rt60")
+
+
+def run_settings(cfg: dict) -> dict:
+    """The settings of a training run the notice asks for, from the config stored in its weights."""
+    t = {**cfg.get("train", {}), **{f"data.{k}": v for k, v in cfg.get("data", {}).items()}}
+    for k in ("discriminator", "init_discriminator", "loss_weights"):
+        if cfg.get(k):
+            t[k] = cfg[k]
+    if not t.get("data.reverb_prob"):
+        t.pop("data.reverb_rt60", None)
+    if t.get("select_by") == ["validation"]:
+        t.pop("select_by")
+    return {k: t[k] for k in SETTING_KEYS
+            if k in t and not (k in NEWER_KEYS and not t[k])}
+
+
+def init_of(cfg: dict) -> tuple:
+    from se.checkpoint import read_checkpoint
+    init = cfg.get("init_weights") or ""
+    source = None
+    if init and (ROOT / init).is_file():
+        source = read_checkpoint(ROOT / init)["meta"].get("source")
+    return init, source
+
+
+def member_info(m: dict) -> dict:
+    """A member of an ensemble file, with the training details read from the member's own file."""
+    from se.checkpoint import read_checkpoint
+    out = dict(m)
+    f = ROOT / m["file"]
+    if not f.is_file():
+        return out
+    meta = read_checkpoint(f)["meta"]
+    cfg = meta.get("config") or {}
+    if not cfg:                                   # published weights used as they are
+        return out
+    init, source = init_of(cfg)
+    select = meta.get("select_pesq")
+    out.update({"trained_here": True, "init_weights": init, "init_source": source,
+                "selection": meta.get("selection"), "train_settings": run_settings(cfg),
+                "ema": f.stem.endswith("_ema"),
+                "select_pesq": float(select) if select is not None else None,
+                "torch": meta.get("torch"), "device": meta.get("device")})
+    return out
+
+
 def weights_info() -> dict:
     from se.checkpoint import read_checkpoint
     ck = read_checkpoint(WEIGHTS)
     m = ck["meta"]
     cfg = m.get("config") or {}
-    t = {**cfg.get("train", {}), **{f"data.{k}": v for k, v in cfg.get("data", {}).items()}}
-    if cfg.get("discriminator"):
-        t["discriminator"] = cfg["discriminator"]
-    init = cfg.get("init_weights") or ""
-    init_source = None
-    if init and (ROOT / init).is_file():
-        init_source = read_checkpoint(ROOT / init)["meta"].get("source")
-    return {"model": ck["model"], "model_args": ck["model_args"],
+    init, init_source = init_of(cfg)
+    members = [member_info(x) for x in m["members"]] if m.get("members") else None
+    model_args = ({k: v for k, v in ck["model_args"].items() if k != "members"}
+                  if members else ck["model_args"])
+    return {"model": ck["model"], "model_args": model_args,
             "init_weights": init, "init_source": init_source,
             "parameters": m.get("parameters"), "loss": m.get("loss"),
             "seed": m.get("seed"), "epochs_completed": m.get("epochs_completed"),
@@ -82,21 +135,9 @@ def weights_info() -> dict:
             "best_val_pesq_training": m.get("best_val_pesq"),
             "config_path": m.get("config_path"), "overrides": m.get("overrides") or [],
             "run_id": m.get("run_id"), "device": m.get("device"), "torch": m.get("torch"),
-            "source": m.get("source"), "members": m.get("members"),
+            "source": m.get("source"), "members": members,
             "selection": m.get("selection"),
-            "train_settings": {k: t.get(k) for k in ("batch_size", "lr", "adam_betas",
-                                                     "weight_decay", "max_epochs", "min_epochs",
-                                                     "patience", "min_delta", "lr_factor",
-                                                     "lr_patience", "min_lr", "optimizer",
-                                                     "scheduler", "lr_gamma", "discriminator",
-                                                     "data.segment_seconds", "data.remix_prob",
-                                                     "data.remix_snr_db", "data.gain_db",
-                                                     "data.speed_factors", "data.speed_prob",
-                                                     "data.external_noise",
-                                                     "data.external_noise_prob",
-                                                     "data.external_speech",
-                                                     "data.external_speech_prob")
-                               if k in t},
+            "train_settings": run_settings(cfg),
             "weights_mb": round(WEIGHTS.stat().st_size / 2 ** 20, 2)}
 
 
@@ -177,28 +218,62 @@ def render_reproduce(data: dict) -> str:
 
 def render_ensemble(r: dict, w: dict, v: dict) -> str:
     """Reproduction block of a weight file that holds several models (tools/make_ensemble.py)."""
+    args = w.get("model_args") or {}
+    members = w["members"]
+    if args.get("combine") == "mag":
+        how = ("STFT(창 400, 이동 100) **크기를 고정 비율로 평균**하고 위상은 모델 "
+               f"{args.get('phase_member', 0) + 1}의 것을 씁니다")
+    else:
+        how = "출력 파형을 고정 비율로 평균합니다"
+    if args.get("pcs"):
+        how += f". 그 뒤 후처리 PCS(Perceptual Contrast Stretching)를 강도 {args['pcs']:g}로 적용합니다"
+    cmd = ("python tools/make_ensemble.py --members " + " ".join(m["file"] for m in members)
+           + " --weights " + " ".join(f"{m['weight']:g}" for m in members)
+           + "".join(f" --member-set {i}:{k}={val}" for i, m in enumerate(members)
+                     for k, val in (m.get("model_args_added") or {}).items())
+           + (f" --combine {args['combine']}" if args.get("combine") else "")
+           + (f" --phase-member {args.get('phase_member', 0)}" if args.get("combine") == "mag" else "")
+           + (f" --pcs {args['pcs']:g}" if args.get("pcs") else "")
+           + " --out weights/submission.pt")
     rows = [
         ("제출 회차", f"{r['round']}회차 (`{r['tag']}`)"),
-        ("모델", f"`ensemble`: 아래 {len(w['members'])}개 모델이 같은 입력을 각각 처리하고, 출력 파형을 "
-                f"고정 비율로 평균합니다 (모든 파일에 같은 비율). 파라미터 합계 {w['parameters']:,}개"),
+        ("모델", f"`ensemble`: 아래 {len(members)}개 모델이 같은 입력을 각각 처리하고, {how} "
+                f"(모든 파일에 같은 비율·같은 강도). 파라미터 합계 {w['parameters']:,}개"),
         ("가중치 파일", f"`weights/submission.pt` ({w['weights_mb']} MB, 모든 모델의 가중치와 설정 포함)"),
-        ("검증 점수", f"제출 경로(16비트 WAV) Validation PESQ-WB {v.get('pesq', float('nan')):.4f}"),
-        ("만드는 명령", "`python tools/make_ensemble.py --members "
-                    + " ".join(m["file"] for m in w["members"]) + " --weights "
-                    + " ".join(f"{m['weight']:g}" for m in w["members"])
-                    + " --out weights/candidates/E.pt` → `python tools/promote.py weights/candidates "
-                      "--checkpoint E.pt`"),
+        ("선택 가중치의 검증 점수",
+         f"제출 경로(16비트 WAV) Validation PESQ-WB {v.get('pesq', float('nan')):.4f}"),
+        ("만드는 명령", f"`{cmd}`"),
     ]
-    for i, m in enumerate(w["members"], 1):
-        epochs = f"{m.get('epochs_completed')} epoch 실행, " if m.get("epochs_completed") else ""
-        score = (f", 학습 중 Validation PESQ-WB {m['best_val_pesq']:.4f}"
-                 if m.get("best_val_pesq") is not None else "")
-        command = (f" · 학습 명령 `python train.py --config {m['config_path']}`"
-                   if m.get("config_path") else "")
-        rows.append((f"모델 {i} (비율 {m['weight']:g})",
-                     f"`{m['model']}` · `{m['file']}` · 파라미터 {m.get('parameters'):,}개 · "
-                     f"seed {m.get('seed')} · {epochs}**{m.get('best_epoch')} epoch 가중치**{score}"
-                     f"{command} · {m.get('source') or m.get('run_id') or '-'}"))
+    for i, m in enumerate(members, 1):
+        name = f"모델 {i} (비율 {m['weight']:g})"
+        head = f"`{m['model']}` · `{m['file']}` · 파라미터 {m.get('parameters'):,}개"
+        if m.get("model_args_added"):
+            head += " · 추가 설정 " + json.dumps(m["model_args_added"], ensure_ascii=False)
+        if not m.get("trained_here"):
+            rows.append((name, f"{head} · 공개 사전학습 가중치를 그대로 사용 (이어 학습 없음) · "
+                               f"{m.get('source') or m.get('run_id') or '-'}"))
+            continue
+        ts = m.get("train_settings") or {}
+        kind = "가중치 이동 평균(EMA)" if m.get("ema") else "가중치"
+        rows.append((name, f"{head} · 이 저장소에서 이어 학습 (`{m.get('run_id')}`)"))
+        rows.append((f"모델 {i} 시작 가중치",
+                     f"`{m['init_weights']}`에서 이어 학습 (공개 사전학습 가중치, 출처: "
+                     f"{m.get('init_source') or '아래 사용한 공개 코드 표'})"
+                     if m.get("init_weights") else "무작위 초기값 (처음부터 학습, 사전학습 가중치 없음)"))
+        rows.append((f"모델 {i} seed", str(m.get("seed"))))
+        rows.append((f"모델 {i} 학습 epoch", f"**{m.get('best_epoch')} epoch의 {kind} 선택**"))
+        score = (f"학습 중 Validation PESQ-WB {m['best_val_pesq']:.4f}"
+                 if m.get("best_val_pesq") is not None else "-")
+        if m.get("select_pesq") is not None:
+            score += f", 선택 점수 {m['select_pesq']:.4f}"
+        rows.append((f"모델 {i} 제출 가중치의 선택 근거",
+                     f"{m.get('selection') or '학습 중 Validation PESQ-WB가 가장 높은 epoch'} ({score})"))
+        rows.append((f"모델 {i} 학습 설정", ", ".join(f"{k}={val}" for k, val in ts.items()) or "-"))
+        if any(k.startswith("data.external_") for k in ts):
+            rows.append((f"모델 {i} 외부 데이터", outside_data(ts)))
+        rows.append((f"모델 {i} 학습 명령", f"`python train.py --config {m['config_path']}`"
+                     if m.get("config_path") else "-"))
+        rows.append((f"모델 {i} 학습 환경", f"PyTorch {m.get('torch')}, {m.get('device')}"))
     return "\n".join(["| 항목 | 값 |", "|---|---|"] + [f"| {a} | {b} |" for a, b in rows])
 
 

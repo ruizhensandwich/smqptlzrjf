@@ -243,8 +243,8 @@
       },
       "code_fingerprint": "cd021d39918c",
       "method_summary": "공개 사전학습 모델 3개 섞기(TF-Locoformer 0.5 + MossFormerGAN 0.2 + MP-SENet 0.3, STFT 크기 평균) + PCS 0.5. MP-SENet은 DNS 공개 가중치에서 이어 학습(ESC-50 fold 1~4 잡음, 잔향 증강)",
-      "commit": null,
-      "submitted_at": null,
+      "commit": "f4c86212934da0c9b1ec36487e8101cd160a3f16",
+      "submitted_at": "2026-11-29",
       "leaderboard": null
     }
   ]

@@ -302,6 +302,11 @@ GPU 서버(GCP 서울 리전 L4/T4 할당량 1 — 프로젝트는 로컬 `gclou
 - **ZipEnhancer 제로샷**(2026-12-01, ModelScope `iic/speech_zipenhancer_ans_multiloss_16k_base`, Apache-2.0, 2.04M, DNS Challenge 2020만으로 학습, 공식 파이프라인 그대로, VM의 `~/zipenv`; 이 저장소에는 넣지 않았다): **validation 3.080 / 새 잡음 3.256 / tau 3.155 / taulow 2.212 / 어려운 2.277(lowsnr 2.24, newlow 2.49, babble 2.79, reverb 1.59) / 저역 2.875**. 공개 모델 중 SEMamba와 함께 가장 낮은 쪽이다(TF-Locoformer 3.297 / 3.424 / 어려운 2.463).
   validation의 broadband_noise(10개) 2.396, hf_channel(4개) 2.610: 제출 앙상블(2.757 / 2.784)보다 낮아 그 약점을 메우지 못한다. 출력 음량이 달라 SNR은 2.8 dB로 나온다(PESQ와 무관). 파일별 점수는 로컬 `runs/_transfer/trial_results.tgz`.
 - VM 디스크(2026-12-01): 탈락 실험 4개(lowsnr, esc_zeroth, nodisc, pha01)의 epoch 가중치와 섞기 연구 멤버 출력(`runs/mix_study/<split>/*.npy`, 점수 JSON은 유지)을 지워 여유 37 GB. 멤버 출력이 다시 필요하면 `mix_study.py dump`로 만든다.
+- **RunPod 이주**(2026-12-01, 사용자 결정): Network Volume `se-data`(50 GB, **EU-RO-1**, ID `b32brbvrsp`, 월 $3.50) + Pod `se-4090`(RTX 4090 24 GB, Secure On-Demand $0.89/hr, 템플릿 PyTorch 2.8 / CUDA 13.2 / Ubuntu 24.04, Python 3.12). Network Volume은 Secure Cloud 전용이고 그 데이터센터에 묶인다(이날 4090 재고 High는 EU-RO-1뿐, 5090은 전 데이터센터 재고 없음).
+  저장소는 `/workspace/smqptlzrjf`(GCP VM의 저장소 폴더 전체 16 GB를 rsync, 파일 11,612개 체크섬 차이 0; **Zeroth 원본 10 GB와 VM의 `.venv`는 옮기지 않았다**, VM 홈의 스크립트·로그는 `/workspace/gcp_home`). 접속: 로컬 `ssh runpod`(`~/.ssh/config`, 키 `~/.ssh/runpod_ed25519`; Pod를 새로 띄우면 IP·포트를 고친다).
+  **가상환경은 네트워크 저장소에 두지 않는다**: `/workspace`에 두면 `import torch`가 38초(로컬 디스크 2.4초). `/workspace/install_env.sh`가 `/opt/se-venv`(컨테이너 디스크, Pod를 지우면 사라짐)에 설치하고 저장소의 `.venv`를 그쪽 링크로 만든다 → **새 Pod마다 `bash /workspace/install_env.sh` 한 번**(약 3분). torch 2.15.0+cu132, numpy 2.5.5, scipy 1.18.1(GCP VM은 torch 2.14.1 / Python 3.10이었다).
+  확인: pytest 99개 통과, 6-A 0 epoch **validation 3.2971 / 새 잡음 3.423 / newlow 2.702 / tau 3.364 / babble 3.156**(L4 값과 같음). 6-A 그대로(2초 / 배치 2 / 체크포인팅 끔) **step당 0.4초, 피크 15.75 GB**(L4 1.4초의 약 3.5배 빠름, 1 epoch 648 step 약 4.5분 + 채점). GCP VM `se-l4`는 정지 상태로 남겨 두었다(디스크 100 GB 유지).
+  Pod는 콘솔에서 **Stop**으로 멈춘다(정지 중 요금 $0, Volume 요금만; `/workspace` 밖은 지워지므로 다시 켜면 `install_env.sh`부터). 다시 켤 때 그 장비의 GPU가 비어 있어야 하고, 없으면 같은 Volume으로 새 Pod를 배포한다.
 - 학습 곡선의 모양: 60 epoch쯤 3.0, 80 epoch 이후 시간당 +0.03 이하, 막바지에 train만 오르고 validation이 멈춤.
   중단 조건은 `min_delta 0.01`, `patience 25`, `min_epochs 40`, `max_epochs 150`(사용자와 합의), 끝나면 VM 정지.
 

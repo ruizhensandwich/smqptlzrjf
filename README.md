@@ -52,7 +52,7 @@ python denoise.py
 | 회차 | 태그 | 커밋 | 런어스 제출일 | 모델 | Validation PESQ | Validation SNR (dB) | Train PESQ | Train SNR (dB) | 히든 테스트 PESQ |
 |---|---|---|---|---|---|---|---|---|---|
 | 1 | `submission-1` | `b922a40` | 2026-11-25 | MP-SENet (2.26M), 처음부터 학습: 동적 재혼합 50 % + 외부 잡음 ESC-50 fold 1~4, 100 epoch 가중치 | 3.022 | 18.01 | 3.197 | 18.12 | - |
-| 2 | `submission-2` | `f4c8621` | 2026-11-29 | 공개 사전학습 모델 3개 섞기(TF-Locoformer 0.5 + MossFormerGAN 0.2 + MP-SENet 0.3, STFT 크기 평균) + PCS 0.5. MP-SENet은 DNS 공개 가중치에서 이어 학습(ESC-50 fold 1~4 잡음, 잔향 증강) | 3.511 | 13.46 | 3.472 | 13.16 | - |
+| 2 | `submission-2` | `f4c8621` | 2026-11-29 | 공개 사전학습 모델 3개 섞기(TF-Locoformer 0.5 + MossFormerGAN 0.2 + MP-SENet 0.3, STFT 크기 평균) + PCS 0.5. MP-SENet은 DNS 공개 가중치에서 이어 학습(ESC-50 fold 1~4 잡음, 잔향 증강) | 3.511 | 13.46 | 3.472 | 13.16 | 3.150 |
 
 평가할 코드 버전 = 해당 회차 **태그**가 가리키는 커밋 (`git checkout <태그>`). 점수는 `denoise.py`가 쓰는 16비트 WAV 그대로 채점한 Validation 164개·Train 1,296개 전체의 파일별 평균이며, 상세 결과는 [`results/submissions/`](results/submissions/) (train은 `roundN/train/`).
 <!-- submissions:end -->

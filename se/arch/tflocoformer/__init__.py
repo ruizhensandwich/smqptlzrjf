@@ -24,12 +24,21 @@ drifts upwards when much noise is left (-5 dB: +5 % in the median, up to 2.4 in 
 and `level_const` when the output is silent. Validation SNR 9.12 -> 20.66 dB, PESQ unchanged
 (results/mix_study/report.md). The default "none" is the model as published.
 
+Training (added 2026-12-01). `train_forward` is the differentiable pass for a segment of at
+most 3 s at the model's own output level; `unfreeze()` makes every weight trainable except the
+rotary position frequencies, which the source does not train either (which weights train is a
+training setting, train.freeze, not a model setting). With `grad_checkpoint = True` the six
+blocks are recomputed in the backward pass instead of keeping their activations: the same
+numbers with less memory and more time.
+
 Needs the packages `rotary-embedding-torch` (and its dependency `beartype`) and `packaging`.
 """
 
 import torch
 from torch import nn
 from torch.nn import functional as F
+
+from torch.utils.checkpoint import checkpoint
 
 from .tflocoformer_separator import TFLocoformerSeparator
 
@@ -55,6 +64,29 @@ class LocoDenoiser(nn.Module):
             for block in self.separator.blocks[-train_last_blocks:]:
                 block.requires_grad_(True)
         self.register_buffer("window", torch.hann_window(256), persistent=False)
+        self.grad_checkpoint = False
+
+    def unfreeze(self):
+        for name, p in self.named_parameters():
+            p.requires_grad_(not name.endswith(".rope.freqs"))
+
+    def train_forward(self, mixture):
+        if mixture.shape[-1] > 48000:
+            raise ValueError("train_forward takes segments of at most 3 s")
+        return self._enhance(mixture)
+
+    def _separate(self, spectrum):
+        """self.separator(spectrum) for [B, T, F]; with grad_checkpoint, block by block."""
+        if not (self.grad_checkpoint and self.training and torch.is_grad_enabled()):
+            return self.separator(spectrum)
+        sep = self.separator
+        batch = torch.cat((spectrum.real.unsqueeze(1), spectrum.imag.unsqueeze(1)), dim=1)
+        n_batch, _, n_frames, n_freqs = batch.shape
+        batch = sep.conv(batch)
+        for block in sep.blocks:
+            batch = checkpoint(block, batch, use_reentrant=False)
+        batch = sep.deconv(batch).view([n_batch, sep.num_spk, 2, n_frames, n_freqs])
+        return torch.complex(batch[:, :, 0], batch[:, :, 1])
 
     def _enhance(self, mixture):
         # Official conv/deconv run in float32; avoid mixed input/weight types under AMP.
@@ -66,7 +98,7 @@ class LocoDenoiser(nn.Module):
         scale = mixture.std(dim=-1, keepdim=True).nan_to_num(0.).clamp_min(1e-8)
         x = F.pad(mixture/scale, (0, max(0, 256-n)))
         spectrum = torch.stft(x, 256, 128, window=self.window, return_complex=True)
-        pred = self.separator(spectrum.transpose(1, 2))[:, 0].transpose(1, 2)
+        pred = self._separate(spectrum.transpose(1, 2))[:, 0].transpose(1, 2)
         recovered = torch.istft(pred, 256, 128, window=self.window, length=x.size(-1))
         return recovered[..., :n] * scale
 

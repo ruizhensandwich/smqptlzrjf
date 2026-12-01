@@ -72,7 +72,81 @@ def mpsenet(model, noisy: torch.Tensor, clean: torch.Tensor) -> torch.Tensor:
     return weighted(mpsenet_terms(model, noisy, clean)[0])
 
 
+# --------------------------------------------------------------------------
+# TF-Locoformer fine-tuning (se/arch/tflocoformer). The model returns a waveform, so every term
+# is measured on its STFT; there is no predicted spectrum to be consistent with (no "stft" term)
+# and no discriminator. Terms and weights follow the MP-SENet loss above.
+TFLOCO_WEIGHTS = {"mag": 0.9, "pha": 0.3, "com": 0.2, "time": 0.2}
+LEVEL_LIMITS = (0.5, 3.0)       # range of the level gain alpha
+LEVEL_FALLBACK = 1.484          # alpha when the output is silent: the published model's median
+PHASE_FLOOR = 1e-2              # magnitude below which a bin's phase gradient is scaled down
+
+
+def level_gain(clean: torch.Tensor, estimate: torch.Tensor) -> torch.Tensor:
+    """alpha [B]: the least-squares gain that brings the model's output to the clean speech.
+
+    The published TF-Locoformer returns the speech about 3.5 dB below its level in the input
+    (it was trained with a scale-invariant loss), and the ensemble corrects that with
+    level="proj". The loss compares alpha * output with the clean speech, alpha without a
+    gradient, so the loss does not push the output level anywhere: validation, inference and
+    weight interpolation keep the published model's level convention. Used in the loss only.
+    """
+    c, y = clean.detach().double(), estimate.detach().double()
+    energy = (y * y).sum(-1)
+    gain = ((c * y).sum(-1) / energy.clamp_min(1e-30)).nan_to_num(LEVEL_FALLBACK)
+    gain = gain.clamp(*LEVEL_LIMITS)
+    gain = torch.where(energy > 1e-10 * y.shape[-1], gain, torch.full_like(gain, LEVEL_FALLBACK))
+    return gain.float()
+
+
+def _spectrum(wave: torch.Tensor, compress: float = 0.3):
+    """(compressed magnitude, phase, compressed complex [.., 2], magnitude) of an STFT 400/100."""
+    window = torch.hann_window(400, device=wave.device, dtype=wave.dtype)
+    z = torch.stft(wave, 400, 100, window=window, return_complex=True)
+    mag = torch.sqrt(z.real ** 2 + z.imag ** 2 + 1e-9)
+    pha = torch.atan2(z.imag + 1e-10, z.real + 1e-5)
+    com = torch.view_as_real(z) * mag.pow(compress - 1).unsqueeze(-1)
+    return mag.pow(compress), pha, com, mag
+
+
+def tflocoformer_terms(model, noisy: torch.Tensor, clean: torch.Tensor):
+    """Loss terms of a waveform model with `train_forward(noisy[B, T]) -> [B, T]`.
+
+    Everything from the model's output on is float32 with autocast off (STFT, atan2, the terms).
+    Both signals are scaled by 1 / std of the noisy input, the model's own input scale. A bin's
+    phase comes from atan2 of the output's STFT, whose gradient grows as 1 / magnitude; below
+    PHASE_FLOOR it is scaled by magnitude / PHASE_FLOOR so that near-silent bins cannot dominate.
+    aux: alpha in dB and the RMS of the raw output per item (to watch the level).
+    """
+    estimate = model.train_forward(noisy)
+    with torch.autocast(device_type=noisy.device.type, enabled=False):
+        estimate, noisy, clean = estimate.float(), noisy.float(), clean.float()
+        clean = clean[..., :estimate.shape[-1]]
+        alpha = level_gain(clean, estimate)
+        scale = 1 / noisy.std(dim=-1, keepdim=True).nan_to_num(0.).clamp_min(1e-8)
+        y, c = estimate * alpha[:, None] * scale, clean * scale
+        y_mag, y_pha, y_com, y_lin = _spectrum(y)
+        c_mag, c_pha, c_com, _ = _spectrum(c)
+        share = (y_lin / y_lin.clamp_min(PHASE_FLOOR)).detach()
+        y_pha = y_pha.detach() + share * (y_pha - y_pha.detach())
+        terms = {"mag": F.mse_loss(c_mag, y_mag),
+                 "pha": phase_loss(c_pha, y_pha),
+                 "com": F.mse_loss(c_com, y_com) * 2,
+                 "time": F.l1_loss(c, y)}
+        aux = {"alpha_db": 20 * torch.log10(alpha),
+               "out_rms": estimate.detach().pow(2).mean(-1).sqrt()}
+    return terms, aux
+
+
+def tflocoformer(model, noisy: torch.Tensor, clean: torch.Tensor) -> torch.Tensor:
+    return weighted(tflocoformer_terms(model, noisy, clean)[0], TFLOCO_WEIGHTS)
+
+
 LOSSES = {
     "log_mag_l1": log_mag_l1,
     "mpsenet": mpsenet,
+    "tflocoformer": tflocoformer,
 }
+
+# losses whose terms the plain trainer logs one by one: name -> (terms function, default weights)
+TERM_LOSSES = {"tflocoformer": (tflocoformer_terms, TFLOCO_WEIGHTS)}

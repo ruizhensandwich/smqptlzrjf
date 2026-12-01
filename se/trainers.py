@@ -11,6 +11,7 @@ PESQ stalls) | exponential (lr *= lr_gamma every epoch).
 """
 from __future__ import annotations
 
+import math
 from pathlib import Path
 
 import numpy as np
@@ -19,7 +20,8 @@ from torch.nn import functional as F
 
 from se.arch.metric_discriminator import DISCRIMINATORS
 from se.ema import WeightAverage
-from se.losses import LOSSES, METRIC_WEIGHT, MPSENET_WEIGHTS, mpsenet_terms, weighted
+from se.losses import (LOSSES, METRIC_WEIGHT, MPSENET_WEIGHTS, TERM_LOSSES, mpsenet_terms,
+                       weighted)
 from se.metrics import pesq_pair
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -38,12 +40,48 @@ def make_scheduler(optimizer, t: dict):
         threshold=t["min_delta"], threshold_mode="abs", min_lr=t["min_lr"])
 
 
+def set_train_scope(model, freeze=()) -> int:
+    """Everything trains except the parameters whose name starts with one of `freeze`.
+
+    A model that builds itself partly frozen (TF-Locoformer's wrapper) offers unfreeze(); the
+    training scope is a training setting (train.freeze), not part of the model's settings, so
+    the weights file and the config keep the same model_args. Returns the trainable count.
+    """
+    if hasattr(model, "unfreeze"):
+        model.unfreeze()
+    for prefix in freeze:
+        hit = [p for n, p in model.named_parameters() if n.startswith(prefix)]
+        if not hit:
+            raise ValueError(f"train.freeze: no parameter name starts with {prefix!r}")
+        for p in hit:
+            p.requires_grad_(False)
+    return sum(p.numel() for p in model.parameters() if p.requires_grad)
+
+
 class Trainer:
+    """One loss and one optimizer.
+
+    train.accum_steps batches make one optimizer step (their gradients are summed, each loss
+    divided by the number of batches in the group). The gradient clip, the cosine schedule and
+    the weight average all act once per optimizer step, never per batch.
+    """
+
     def __init__(self, model, cfg: dict, device, pool=None):
         self.model, self.device, self.t = model, device, cfg["train"]
         self.loss_fn = LOSSES[cfg["loss"]]
+        # a loss with named terms: log each term, the level gain and the output RMS per epoch
+        self.terms_fn, self.weights = None, None
+        if cfg["loss"] in TERM_LOSSES and not cfg["discriminator"]:
+            self.terms_fn, defaults = TERM_LOSSES[cfg["loss"]]
+            self.weights = {**defaults, **cfg["loss_weights"]}
+            if cfg["loss_weights"]:
+                print(f"loss weights: {self.weights}", flush=True)
         self.optimizer = make_optimizer(model.parameters(), self.t)
-        self.scheduler = make_scheduler(self.optimizer, self.t)
+        self.cosine = self.t["scheduler"] == "cosine"
+        self.steps, self.total_steps = 0, 0         # optimizer steps done / planned (cosine)
+        self.scheduler = None if self.cosine else make_scheduler(self.optimizer, self.t)
+        if self.cosine:
+            self._set_lr(self.lr_at(0))
         # running average of the weights (se/ema.py); it watches only, training is unchanged
         self.ema = WeightAverage(model, self.t["ema_decay"]) if self.t["ema_decay"] > 0 else None
 
@@ -51,24 +89,78 @@ class Trainer:
     def lr(self) -> float:
         return self.optimizer.param_groups[0]["lr"]
 
+    def _set_lr(self, lr: float) -> None:
+        for group in self.optimizer.param_groups:
+            group["lr"] = lr
+
+    def lr_at(self, step: int) -> float:
+        """Cosine schedule: the learning rate of optimizer step number `step` (0 = the first)."""
+        base, low, warm = self.t["lr"], self.t["min_lr"], self.t["warmup_steps"]
+        if step < warm:
+            return base * (step + 1) / warm
+        span = max(1, self.total_steps - warm)
+        done = min(1.0, (step - warm) / span)
+        return low + (base - low) * 0.5 * (1 + math.cos(math.pi * done))
+
+    def plan(self, batches_per_epoch: int) -> None:
+        """Tell the cosine schedule how many optimizer steps the whole run has."""
+        self.total_steps = math.ceil(batches_per_epoch / self.t["accum_steps"]) * self.t["max_epochs"]
+        if self.cosine:
+            self._set_lr(self.lr_at(self.steps))
+
+    def optimizer_step(self) -> float:
+        """Clip, step, advance the schedule and the weight average. Returns the gradient norm
+        before clipping (nan when nothing clips)."""
+        norm = float("nan")
+        if self.t["grad_clip"] > 0:
+            norm = float(torch.nn.utils.clip_grad_norm_(
+                [p for p in self.model.parameters() if p.requires_grad], self.t["grad_clip"]))
+        self.optimizer.step()
+        self.steps += 1
+        if self.cosine:
+            self._set_lr(self.lr_at(self.steps))
+        if self.ema is not None:
+            self.ema.update(self.model)
+        return norm
+
+    def loss_and_stats(self, noisy, clean):
+        """(loss, {name: mean over the batch}) with this run's loss weights."""
+        if self.terms_fn is None:
+            return self.loss_fn(self.model, noisy, clean), {}
+        terms, aux = self.terms_fn(self.model, noisy, clean)
+        stats = {**{k: v.item() for k, v in terms.items()},
+                 **{k: float(v.mean()) for k, v in aux.items()}}
+        return weighted(terms, self.weights), stats
+
     def train_epoch(self, loader) -> dict:
         self.model.train()
-        total = 0.0
-        for noisy, clean in loader:
+        accum, n_batches = self.t["accum_steps"], len(loader)
+        self.plan(n_batches)
+        total, sums, norms = 0.0, {}, []
+        for i, (noisy, clean) in enumerate(loader):
             noisy, clean = noisy.to(self.device), clean.to(self.device)
-            loss = self.loss_fn(self.model, noisy, clean)
-            self.optimizer.zero_grad()
-            loss.backward()
-            self.optimizer.step()
-            if self.ema is not None:
-                self.ema.update(self.model)
+            loss, stats = self.loss_and_stats(noisy, clean)
+            if i % accum == 0:
+                self.optimizer.zero_grad()
+                group = min(accum, n_batches - i)       # the last group of an epoch may be short
+            (loss if group == 1 else loss / group).backward()
+            if (i + 1) % accum == 0 or i + 1 == n_batches:
+                norms.append(self.optimizer_step())
             total += loss.item() * noisy.size(0)
-        return {"train_loss": total / len(loader.dataset)}
+            for k, v in stats.items():
+                sums[k] = sums.get(k, 0.0) + v * noisy.size(0)
+        n = len(loader.dataset)
+        out = {"train_loss": total / n, **{k: v / n for k, v in sums.items()}}
+        if self.t["grad_clip"] > 0:
+            out["grad_norm"] = float(np.mean(norms))
+        return out
 
     def validation_loss(self, noisy, clean) -> torch.Tensor:
         return self.loss_fn(self.model, noisy, clean)
 
     def _step(self, scheduler, val_pesq: float) -> None:
+        if scheduler is None:                       # cosine: stepped with the optimizer
+            return
         if isinstance(scheduler, torch.optim.lr_scheduler.ReduceLROnPlateau):
             scheduler.step(val_pesq)
         else:
@@ -79,12 +171,16 @@ class Trainer:
         self._step(self.scheduler, val_pesq)
 
     def state_dict(self) -> dict:
-        return {"optimizer": self.optimizer.state_dict(), "scheduler": self.scheduler.state_dict(),
+        return {"optimizer": self.optimizer.state_dict(),
+                "scheduler": self.scheduler.state_dict() if self.scheduler is not None else None,
+                "steps": self.steps,
                 **({"ema": self.ema.state_dict()} if self.ema is not None else {})}
 
     def load_state_dict(self, state: dict) -> None:
         self.optimizer.load_state_dict(state["optimizer"])
-        self.scheduler.load_state_dict(state["scheduler"])
+        if self.scheduler is not None:
+            self.scheduler.load_state_dict(state["scheduler"])
+        self.steps = state.get("steps", 0)
         if self.ema is not None and state.get("ema") is not None:
             self.ema.load_state_dict(state["ema"])
 

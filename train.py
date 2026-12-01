@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import csv
 import json
+import math
 import os
 import platform
 import sys
@@ -55,7 +56,8 @@ from se import SAMPLE_RATE  # noqa: E402
 from se.inference import pick_device  # noqa: E402
 from se.metrics import pesq_score  # noqa: E402
 from se.models import build_model, count_parameters  # noqa: E402
-from se.trainers import build_trainer  # noqa: E402
+from se.losses import TERM_LOSSES, weighted  # noqa: E402
+from se.trainers import build_trainer, set_train_scope  # noqa: E402
 
 RUNS = HERE / "runs"
 TRAINING_LOG = HERE / "results" / "training_runs.csv"
@@ -119,6 +121,18 @@ def scored_set(name: str) -> PairedSpeech:
     return data.subset(subset) if subset else data
 
 
+def epoch0_mismatch(expect: dict, tolerance: float, got: dict) -> list[str]:
+    """Sets whose epoch 0 PESQ is not the expected one (train.expect_epoch0); got is by column."""
+    off = []
+    for name, want in expect.items():
+        have = got.get(column(name))
+        if have is None:
+            off.append(f"{name}: not scored (is the split built?)")
+        elif not abs(have - want) <= tolerance:
+            off.append(f"{name}: {have:.4f}, expected {want:.4f} +- {tolerance}")
+    return off
+
+
 def write_history(path: Path, history: list[dict]) -> None:
     fields = list(dict.fromkeys(k for h in history for k in h))    # epoch 0 has fewer columns
     with open(path, "w", newline="", encoding="utf-8") as f:
@@ -146,6 +160,140 @@ def append_log(row: dict) -> None:
         w.writerow({k: row.get(k, "") for k in LOG_COLUMNS})
 
 
+def training_items(d: dict, train_set: PairedSpeech):
+    """The items a run trains on: the train split, plus whatever the data settings mix in."""
+    if train_set.split != "train":
+        raise ValueError(f"training reads the train split only, not {train_set.split!r}")
+    train_items = train_set
+    if d["segment_seconds"] > 0 or d["remix_prob"] > 0 or tuple(d["gain_db"]) != (0, 0):
+        pool_noise = load_external_noise(d["external_noise"]) if d["external_noise_prob"] > 0 \
+            else None
+        pool_speech = load_external_speech(d["external_speech"]) \
+            if d["external_speech_prob"] > 0 else None
+        train_items = RemixedSpeech(train_set, int(round(d["segment_seconds"] * SAMPLE_RATE)),
+                                    d["remix_prob"], d["remix_snr_db"], d["gain_db"],
+                                    d["speed_factors"], d["speed_prob"],
+                                    pool_noise, d["external_noise_prob"],
+                                    pool_speech, d["external_speech_prob"],
+                                    d["reverb_prob"], d["reverb_rt60"])
+        if d["reverb_prob"] > 0:
+            print(f"reverberation: {d['reverb_prob']:.0%} of the items, {len(train_items.rooms)} "
+                  f"room responses, RT60 {d['reverb_rt60'][0]}-{d['reverb_rt60'][1]} s, target = "
+                  "dry speech", flush=True)
+        if pool_speech is not None:
+            print(f"external speech: {len(pool_speech)} clips of {d['external_speech']} for "
+                  f"{d['external_speech_prob']:.0%} of the remixed items", flush=True)
+        if pool_noise is not None:
+            print(f"external noise: {len(pool_noise)} clips of {d['external_noise']} for "
+                  f"{d['external_noise_prob']:.0%} of the remixed items", flush=True)
+        if d["remix_prob"] > 0:
+            print(f"remixing: {len(train_items.material)} of {len(train_set)} train pairs usable "
+                  f"as noise material ({len(train_items.excluded)} excluded)", flush=True)
+    return train_items
+
+
+def start_model(cfg: dict, device, load_init: bool = True):
+    """The config's model on `device`: start weights, training scope, gradient checkpointing."""
+    t = cfg["train"]
+    model = build_model(cfg["model"], cfg["model_args"]).to(device)
+    if cfg["init_weights"] and load_init:
+        init = read_checkpoint(HERE / cfg["init_weights"])
+        if (init["model"], init["model_args"]) != (cfg["model"], cfg["model_args"]):
+            sys.exit(f"init_weights {cfg['init_weights']} is {init['model']} {init['model_args']}, "
+                     "not this config's model")
+        model.load_state_dict(init["state_dict"])
+        print(f"starting from {cfg['init_weights']} ({init['meta'].get('source', '')})", flush=True)
+    trainable = set_train_scope(model, t["freeze"])
+    if trainable != count_parameters(model) or t["freeze"]:
+        print(f"training {trainable:,} of {count_parameters(model):,} parameters"
+              + (f" (frozen: {', '.join(t['freeze'])})" if t["freeze"] else ""), flush=True)
+    if t["grad_checkpoint"]:
+        if not hasattr(model, "grad_checkpoint"):
+            sys.exit(f"train.grad_checkpoint: the model {cfg['model']} does not offer it")
+        model.grad_checkpoint = True
+        print("gradient checkpointing: on", flush=True)
+    return model
+
+
+def dry_run(cfg: dict, device, steps: int, files: int, grad_steps: int) -> int:
+    """A few optimizer steps with everything printed; nothing is written or scored.
+
+    Per step: learning rate, the loss, every term (raw value, share of the weighted loss and,
+    in the first grad_steps steps, the norm of its weighted gradient), the gradient norm before
+    clipping, the level gain alpha in dB, the RMS of the raw output, seconds and GPU memory.
+    With files > 0 every step sees the same K train files as recorded (their middle segment):
+    the loss has to fall. Each step is one optimizer step (accum_steps does not apply here).
+    """
+    t, d = cfg["train"], cfg["data"]
+    train_set = PairedSpeech("train")
+    torch.manual_seed(t["seed"])
+    if files > 0:
+        seg = int(round(d["segment_seconds"] * SAMPLE_RATE)) or train_set.waveforms.shape[-1]
+        a = (train_set.waveforms.shape[-1] - seg) // 2
+        fixed = train_set.waveforms[:files, :, a:a + seg]
+        batches = iter(lambda: (fixed[:, 0], fixed[:, 1]), None)
+        per_epoch = math.ceil(len(train_set) / t["batch_size"])
+        print(f"dry run: {steps} steps on the same {files} train file(s), {seg / SAMPLE_RATE:g} s",
+              flush=True)
+    else:
+        loader = DataLoader(training_items(d, train_set), batch_size=t["batch_size"], shuffle=True)
+        per_epoch = len(loader)
+
+        def cycle():
+            while True:
+                yield from loader
+        batches = cycle()
+        print(f"dry run: {steps} steps of the config's batches (batch {t['batch_size']})", flush=True)
+    model = start_model(cfg, device)
+    trainer = build_trainer(model, cfg, device, None)
+    if trainer.terms_fn is None:
+        sys.exit("--dry-steps needs a loss with named terms and no discriminator "
+                 f"(one of {sorted(TERM_LOSSES)})")
+    trainer.plan(per_epoch)
+    params = [p for p in model.parameters() if p.requires_grad]
+    model.train()
+    rows = []
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
+    for step in range(1, steps + 1):
+        noisy, clean = next(batches)
+        noisy, clean = noisy.to(device), clean.to(device)
+        began, lr = time.perf_counter(), trainer.lr
+        terms, aux = trainer.terms_fn(model, noisy, clean)
+        loss = weighted(terms, trainer.weights)
+        if not torch.isfinite(loss):
+            sys.exit(f"step {step}: the loss is {loss.item()}")
+        grads = {}
+        if step <= grad_steps:
+            for k, v in terms.items():
+                g = torch.autograd.grad(trainer.weights[k] * v, params, retain_graph=True,
+                                        allow_unused=True)
+                grads[k] = float(torch.sqrt(sum((x ** 2).sum() for x in g if x is not None)))
+        trainer.optimizer.zero_grad()
+        loss.backward()
+        total = float(torch.sqrt(sum((p.grad ** 2).sum() for p in params if p.grad is not None)))
+        trainer.optimizer_step()
+        row = {"step": step, "loss": loss.item(), "grad_norm": total,
+               "alpha_db": float(aux["alpha_db"].mean()), "out_rms": float(aux["out_rms"].mean()),
+               **{k: v.item() for k, v in terms.items()}}
+        rows.append(row)
+        shares = "  ".join(
+            f"{k} {v.item():.4f} ({trainer.weights[k] * v.item() / loss.item():.0%}"
+            + (f", grad {grads[k]:.3f}" if k in grads else "") + ")" for k, v in terms.items())
+        memory = f" | {torch.cuda.max_memory_allocated(device) / 2 ** 30:.2f} GB" \
+            if device.type == "cuda" else ""
+        print(f"step {step:3d} | lr {lr:.2e} | loss {loss.item():.4f} | {shares} | "
+              f"grad {total:.3f} | alpha {row['alpha_db']:+.2f} dB | out RMS {row['out_rms']:.4f} | "
+              f"{time.perf_counter() - began:.1f} s{memory}", flush=True)
+    first, last = rows[0], rows[-1]
+    print(f"dry run done: loss {first['loss']:.4f} -> {last['loss']:.4f} "
+          f"({last['loss'] / first['loss'] - 1:+.1%}), "
+          f"alpha {min(r['alpha_db'] for r in rows):+.2f} to {max(r['alpha_db'] for r in rows):+.2f} dB, "
+          f"out RMS {min(r['out_rms'] for r in rows):.4f} to {max(r['out_rms'] for r in rows):.4f}, "
+          f"largest gradient norm {max(r['grad_norm'] for r in rows):.3f}", flush=True)
+    return 0
+
+
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -160,8 +308,24 @@ def main(argv=None) -> int:
     ap.add_argument("--resume", type=Path, help="run folder to continue")
     ap.add_argument("--no-eval", action="store_true",
                     help="skip the final evaluate.py --split all (and the model board)")
+    ap.add_argument("--epoch0-only", action="store_true",
+                    help="score the start weights (epoch 0, with the expect_epoch0 check) and "
+                         "stop before the first training step")
+    ap.add_argument("--dry-steps", type=int, default=0, metavar="N",
+                    help="N optimizer steps with every loss term printed, then stop: no run "
+                         "folder, no scoring (a loss with named terms, e.g. tflocoformer)")
+    ap.add_argument("--dry-files", type=int, default=0, metavar="K",
+                    help="with --dry-steps: the same first K train files in every step, as "
+                         "recorded (an overfit check); 0 = the config's batches")
+    ap.add_argument("--dry-grad-steps", type=int, default=6, metavar="G",
+                    help="with --dry-steps: the first G steps also print each term's gradient norm")
     args = ap.parse_args(argv)
 
+    if args.dry_steps:
+        if args.resume:
+            ap.error("--dry-steps starts from a config, not from a run folder")
+        return dry_run(load_config(args.config, args.set), pick_device(args.device),
+                       args.dry_steps, args.dry_files, args.dry_grad_steps)
     if args.resume:
         if args.config or args.set or args.note:
             ap.error("--resume continues with the run folder's config.json: --config, --set and "
@@ -191,30 +355,7 @@ def main(argv=None) -> int:
 
     train_set, val_set = PairedSpeech("train"), PairedSpeech("validation")
     d = cfg["data"]
-    train_items = train_set
-    if d["segment_seconds"] > 0 or d["remix_prob"] > 0 or tuple(d["gain_db"]) != (0, 0):
-        pool_noise = load_external_noise(d["external_noise"]) if d["external_noise_prob"] > 0 \
-            else None
-        pool_speech = load_external_speech(d["external_speech"])             if d["external_speech_prob"] > 0 else None
-        train_items = RemixedSpeech(train_set, int(round(d["segment_seconds"] * SAMPLE_RATE)),
-                                    d["remix_prob"], d["remix_snr_db"], d["gain_db"],
-                                    d["speed_factors"], d["speed_prob"],
-                                    pool_noise, d["external_noise_prob"],
-                                    pool_speech, d["external_speech_prob"],
-                                    d["reverb_prob"], d["reverb_rt60"])
-        if d["reverb_prob"] > 0:
-            print(f"reverberation: {d['reverb_prob']:.0%} of the items, {len(train_items.rooms)} "
-                  f"room responses, RT60 {d['reverb_rt60'][0]}-{d['reverb_rt60'][1]} s, target = "
-                  "dry speech", flush=True)
-        if pool_speech is not None:
-            print(f"external speech: {len(pool_speech)} clips of {d['external_speech']} for "
-                  f"{d['external_speech_prob']:.0%} of the remixed items", flush=True)
-        if pool_noise is not None:
-            print(f"external noise: {len(pool_noise)} clips of {d['external_noise']} for "
-                  f"{d['external_noise_prob']:.0%} of the remixed items", flush=True)
-        if d["remix_prob"] > 0:
-            print(f"remixing: {len(train_items.material)} of {len(train_set)} train pairs usable "
-                  f"as noise material ({len(train_items.excluded)} excluded)", flush=True)
+    train_items = training_items(d, train_set)
     # Same order as the notebook (seed -> loaders -> model) so a CPU run reproduces it.
     torch.manual_seed(t["seed"])
     train_loader = DataLoader(train_items, batch_size=t["batch_size"], shuffle=True,
@@ -226,20 +367,13 @@ def main(argv=None) -> int:
     select_by = t["select_by"]
     watch = {"newnoise": PairedSpeech("newnoise")} \
         if (data_root() / "newnoise" / "samples.csv").is_file() else {}
-    for name in select_by:
+    for name in [*select_by, *t["watch"]]:      # train.watch: scored and recorded, never selected by
         if name != "validation" and name not in watch:
             watch[name] = scored_set(name)
     selection = "" if select_by == ["validation"] else (
         "학습 중 " + " + ".join(select_by) + " 평균 PESQ-WB가 가장 높은 epoch"
         + (" (0 epoch = 시작 가중치 그대로 포함)" if cfg["init_weights"] else ""))
-    model = build_model(cfg["model"], cfg["model_args"]).to(device)
-    if cfg["init_weights"] and state is None:
-        init = read_checkpoint(HERE / cfg["init_weights"])
-        if (init["model"], init["model_args"]) != (cfg["model"], cfg["model_args"]):
-            sys.exit(f"init_weights {cfg['init_weights']} is {init['model']} {init['model_args']}, "
-                     "not this config's model")
-        model.load_state_dict(init["state_dict"])
-        print(f"starting from {cfg['init_weights']} ({init['meta'].get('source', '')})", flush=True)
+    model = start_model(cfg, device, load_init=state is None)
 
     # best_pesq / ref_pesq are the selection score; best_val is validation PESQ at that epoch
     best_pesq, ref_pesq, best_epoch, stale, start, history = -1.0, -1.0, 0, 0, 1, []
@@ -290,7 +424,13 @@ def main(argv=None) -> int:
 
         def score(val_pesq: float, prefix: str = "") -> tuple[dict, float]:
             """({column: PESQ of each watched set}, selection score) of the weights in `model`."""
-            seen = {name: mean_pesq(model, data, batch, device, pool) for name, data in watch.items()}
+            seen = {}
+            for name, data in watch.items():
+                # a record-only set must not even move the random stream the training draws from
+                rng = torch.get_rng_state() if name in t["watch"] else None
+                seen[name] = mean_pesq(model, data, batch, device, pool)
+                if rng is not None:
+                    torch.set_rng_state(rng)
             select = float(np.mean([val_pesq if n == "validation" else seen[n] for n in select_by]))
             out = {prefix + column(n): v for n, v in seen.items()}
             if selection:
@@ -315,6 +455,15 @@ def main(argv=None) -> int:
             print(f"epoch   0 | start weights as they are | val loss {val_loss:.5f} | "
                   f"val PESQ {val_pesq:.4f}"
                   + "".join(f" | {k} {v:.3f}" for k, v in seen.items()), flush=True)
+            off = epoch0_mismatch(t["expect_epoch0"], t["expect_tolerance"],
+                                  {"validation_pesq": val_pesq, **seen})
+            if off:
+                sys.exit("epoch 0 does not reproduce the start weights' known scores, stopping "
+                         "before the first training step: " + "; ".join(off))
+            if args.epoch0_only:
+                print("epoch 0 only: stopping before the first training step"
+                      + (" (expected scores reproduced)" if t["expect_epoch0"] else ""), flush=True)
+                return 0
         for epoch in range(start, t["max_epochs"] + 1):
             lr = trainer.lr
             train_stats = trainer.train_epoch(train_loader)

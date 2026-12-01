@@ -290,6 +290,12 @@ GPU 서버(GCP 서울 리전 L4/T4 할당량 1 — 프로젝트는 로컬 `gclou
 - **칸 단위(T-F) softmax 결합의 상한**(2026-12-01, `tools/ratio_grid.py --oracle`, 표 `results/mix_study/ratio_report.md` 뒷부분). 사용자 구상: 후처리 단계에서 고정 비율 대신 시간·주파수 칸마다 softmax 가중치로 멤버 크기를 섞는 "병렬 스태킹".
   clean을 보고 계산한 상한(칸마다 clean 크기를 세 멤버의 [최소, 최대]로 자름, L 위상, PCS 0.5): **validation 3.838(+0.326) / 새 잡음 3.956(+0.298) / 어려운 3.294(+0.586) / 저역 3.708(+0.345) / tau 3.899(+0.304) / taulow 3.063(+0.445)**, reverb 1.992 → 2.925.
   칸마다 한 멤버만 고르는 경우도 같은 값이다. clean 크기 + L 위상(크기만 고치는 방법의 상한)은 4.27~4.35(어려운 3.98). 상한일 뿐이고 실제 결합기의 이득은 재지 않았다. **후처리이므로 모델 작업 뒤 마지막 단계에 한다**(사용자 결정). 결합기 학습에는 세 멤버가 모두 본 적 없는 데이터가 필요하다(MP-SENet 멤버는 과제 train과 ESC-50 fold 1~4를 봤다).
+- **6단계 준비: TF-Locoformer 이어 학습 경로**(2026-12-01, 로컬 구현, VM 미실행). 설정 `configs/tflocoformer_ft_6a.json`(6-A: 실험 8의 데이터 구성 + 잔향 20 %, 판별기 없음).
+  손실 `tflocoformer`(`se/losses.py`: 압축 크기 0.9 / 위상 0.3 / 압축 복소 0.2 / 파형 L1 0.2, STFT 400/100, fp32, 일관성 항 없음)는 `alpha * 출력`을 clean과 비교한다. alpha = clean에 맞추는 최소제곱 배율(기울기 없음, [0.5, 3.0], 무음이면 1.484)이라 손실이 출력 음량을 건드리지 않는다(추론·앙상블의 `level="proj"` 관례 유지). epoch마다 `alpha_db`·`out_rms`가 `history.csv`에 남는다.
+  새 설정(`se/config.py`): `train.freeze`(이름 접두사, 예 `["separator.conv"]`; 학습 범위는 모델 설정이 아니다. 기본은 위치 주파수 32개만 빼고 전부 학습 = 14,973,314개), `scheduler: cosine` + `warmup_steps`, `grad_clip`, `accum_steps`(스케줄·EMA는 optimizer step 기준), `grad_checkpoint`, `watch`(기록 전용 묶음: tau·taulow·hard:babble 등, `select_by`와 겹치면 오류, 난수 흐름도 건드리지 않음), `expect_epoch0` + `expect_tolerance`(0 epoch 점수가 기대값과 다르면 첫 step 전에 중단).
+  `python train.py --config C --dry-steps N [--dry-files K --dry-grad-steps G]`: 실행 폴더·채점 없이 N step, 항별 값·비중·기울기, alpha, 출력 RMS, step 시간, GPU 메모리를 찍는다(K > 0이면 같은 train 파일 K개 반복 = 과적합 확인).
+  로컬 드라이런(CPU, train 파일 2개, 2초): 6-A 그대로 6 step에서 항별 비중 mag 2 % / **pha 91 %** / com 6 % / time 1 %, 가중 기울기 크기 0.17~0.39 / **0.86~0.90** / 0.24 / 0.026, 전체 0.95~1.05(제한 5.0에 안 걸림). warmup 4로 줄인 24 step 과적합: 손실 0.893 → 0.757(−15.2 %, 매 step 감소; mag −23 %, pha −14 %, com −29 %, time −11 %), alpha +3.34 → +3.58 dB, 출력 RMS −2.8 %.
+  남은 확인: 0 epoch 대조(3.297 / 3.424)는 VM에서 학습 시작 때 실제로 걸린다. alpha가 조금씩 올라가는 경향(24 step에 +0.24 dB)은 본학습 기록에서 지켜본다(`level="proj"`의 제한은 1.35~1.65배 = 2.6~4.3 dB). 배치 2 × 누적 2는 L4 메모리를 재기 전의 임시값.
 - 학습 곡선의 모양: 60 epoch쯤 3.0, 80 epoch 이후 시간당 +0.03 이하, 막바지에 train만 오르고 validation이 멈춤.
   중단 조건은 `min_delta 0.01`, `patience 25`, `min_epochs 40`, `max_epochs 150`(사용자와 합의), 끝나면 VM 정지.
 

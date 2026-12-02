@@ -83,6 +83,7 @@
     ],
     "watch": [
       "tau",
+      "taulow",
       "hard:babble",
       "hard:reverb"
     ],

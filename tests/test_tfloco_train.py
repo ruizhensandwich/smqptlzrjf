@@ -234,7 +234,10 @@ def test_experiment_6a_config_is_the_agreed_one():
     assert t["select_by"] == ["newnoise", "hard:newlow"]
     assert set(t["watch"]) == {"tau", "hard:babble"} and not set(t["watch"]) & set(t["select_by"])
     assert t["expect_epoch0"] == {"validation": 3.297, "newnoise": 3.424}
-    assert t["expect_tolerance"] == 0.005 and t["freeze"] == [] and t["save_every_epoch"]
+    assert t["expect_tolerance"] == 0.005 and t["freeze"] == []
+    # run of 2026-12-02 (user decision): 30 epochs, stop after 8 stale ones, best and last only
+    assert (t["max_epochs"], t["min_epochs"], t["patience"], t["min_delta"]) == (30, 8, 8, 0.01)
+    assert not t["save_every_epoch"] and t["save_epochs"] == []
 
 
 def test_epoch0_mismatch_names_what_is_off():

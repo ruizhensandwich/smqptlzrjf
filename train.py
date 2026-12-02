@@ -170,12 +170,19 @@ def training_items(d: dict, train_set: PairedSpeech):
             else None
         pool_speech = load_external_speech(d["external_speech"]) \
             if d["external_speech_prob"] > 0 else None
+        recipes = [{**r, "speech": None if r["speech"] == "course" else load_external_speech(r["speech"]),
+                    "noise": None if r["noise"] == "train" else load_external_noise(r["noise"])}
+                   for r in d["remix_recipes"]]
+        for r in d["remix_recipes"]:
+            print(f"remix recipe: {r['share'] * d['remix_prob']:.1%} of the items = {r['speech']} "
+                  f"speech + {r['noise']} noise at {r['snr_db'][0]:g} to {r['snr_db'][1]:g} dB",
+                  flush=True)
         train_items = RemixedSpeech(train_set, int(round(d["segment_seconds"] * SAMPLE_RATE)),
                                     d["remix_prob"], d["remix_snr_db"], d["gain_db"],
                                     d["speed_factors"], d["speed_prob"],
                                     pool_noise, d["external_noise_prob"],
                                     pool_speech, d["external_speech_prob"],
-                                    d["reverb_prob"], d["reverb_rt60"])
+                                    d["reverb_prob"], d["reverb_rt60"], recipes)
         if d["reverb_prob"] > 0:
             print(f"reverberation: {d['reverb_prob']:.0%} of the items, {len(train_items.rooms)} "
                   f"room responses, RT60 {d['reverb_rt60'][0]}-{d['reverb_rt60'][1]} s, target = "
@@ -247,8 +254,7 @@ def dry_run(cfg: dict, device, steps: int, files: int, grad_steps: int) -> int:
     model = start_model(cfg, device)
     trainer = build_trainer(model, cfg, device, None)
     if trainer.terms_fn is None:
-        sys.exit("--dry-steps needs a loss with named terms and no discriminator "
-                 f"(one of {sorted(TERM_LOSSES)})")
+        return dry_timing(trainer, batches, steps, per_epoch, device)
     trainer.plan(per_epoch)
     params = [p for p in model.parameters() if p.requires_grad]
     model.train()
@@ -291,6 +297,46 @@ def dry_run(cfg: dict, device, steps: int, files: int, grad_steps: int) -> int:
           f"alpha {min(r['alpha_db'] for r in rows):+.2f} to {max(r['alpha_db'] for r in rows):+.2f} dB, "
           f"out RMS {min(r['out_rms'] for r in rows):.4f} to {max(r['out_rms'] for r in rows):.4f}, "
           f"largest gradient norm {max(r['grad_norm'] for r in rows):.3f}", flush=True)
+    return 0
+
+
+class _OneBatch:
+    """One batch as the loader of a one-step epoch."""
+
+    def __init__(self, batch):
+        self.batch, self.dataset = batch, batch[0]
+
+    def __len__(self):
+        return 1
+
+    def __iter__(self):
+        yield self.batch
+
+
+def dry_timing(trainer, batches, steps: int, per_epoch: int, device) -> int:
+    """--dry-steps for a trainer without named terms (the metric discriminator): the trainer's
+    own steps, one batch each, with its losses, seconds and GPU memory. The PESQ of each batch
+    is computed in this process here; a run hands it to worker processes."""
+    seconds = []
+    if device.type == "cuda":
+        torch.cuda.reset_peak_memory_stats(device)
+    for step in range(1, steps + 1):
+        batch = next(batches)
+        began = time.perf_counter()
+        stats = trainer.train_epoch(_OneBatch(batch))
+        if device.type == "cuda":
+            torch.cuda.synchronize(device)
+        seconds.append(time.perf_counter() - began)
+        if not math.isfinite(stats["train_loss"]):
+            sys.exit(f"step {step}: the loss is {stats['train_loss']}")
+        memory = f" | {torch.cuda.max_memory_allocated(device) / 2 ** 30:.2f} GB"             if device.type == "cuda" else ""
+        print(f"step {step:3d} | " + "  ".join(f"{k} {v:.4f}" for k, v in stats.items())
+              + f" | {seconds[-1]:.2f} s{memory}", flush=True)
+    typical = float(np.median(seconds[1:] or seconds))
+    print(f"dry run done: {typical:.2f} s per step (median without the first), {per_epoch} steps "
+          f"per epoch = about {typical * per_epoch / 60:.1f} min of training per epoch"
+          + (f", peak GPU memory {torch.cuda.max_memory_allocated(device) / 2 ** 30:.2f} GB"
+             if device.type == "cuda" else ""), flush=True)
     return 0
 
 

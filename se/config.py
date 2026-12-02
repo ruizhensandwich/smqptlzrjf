@@ -81,6 +81,11 @@ DATA_DEFAULTS = {
     "external_noise_prob": 0.0,      # share of remixed items whose noise comes from that pool
     "external_speech": "",           # "" | "zeroth": clean speech pool that is not course data
     "external_speech_prob": 0.0,     # share of remixed items whose speech comes from that pool
+    # Non-empty: the remixed items follow these recipes instead of external_noise_prob /
+    # external_speech_prob / remix_snr_db. Each is {"share": 0.3, "speech": "course" | "zeroth",
+    # "noise": "train" | "esc50" | "babble_zeroth", "snr_db": [low, high]}; shares add up to 1,
+    # "course" = the item's own clean file, "train" = the noise of another train pair.
+    "remix_recipes": [],
     "reverb_prob": 0.0,              # share of all items whose speech is reverberated (se/rir.py);
                                      # the target stays the dry speech
     "reverb_rt60": [0.2, 0.6],       # RT60 range in seconds of those room responses (uniform)
@@ -155,6 +160,21 @@ def validate(cfg: dict) -> dict:
     if d["external_speech"] not in ("", *EXTERNAL_SPEECH) or not 0 <= d["external_speech_prob"] <= 1             or (d["external_speech_prob"] > 0 and not (d["external_speech"] and d["remix_prob"] > 0)):
         raise ValueError(f"data: external_speech is '' or one of {sorted(EXTERNAL_SPEECH)}; "
                          "external_speech_prob needs it and remix_prob > 0")
+    recipes = d["remix_recipes"]
+    if not isinstance(recipes, list) or any(
+            not isinstance(r, dict) or set(r) != {"share", "speech", "noise", "snr_db"}
+            or isinstance(r["share"], bool) or not isinstance(r["share"], (int, float))
+            or not r["share"] > 0 or r["speech"] not in ("course", *EXTERNAL_SPEECH)
+            or r["noise"] not in ("train", *EXTERNAL_NOISE) or not isinstance(r["snr_db"], list)
+            or len(r["snr_db"]) != 2 or r["snr_db"][0] > r["snr_db"][1] for r in recipes) \
+            or (recipes and (abs(sum(r["share"] for r in recipes) - 1) > 1e-6
+                             or d["remix_prob"] <= 0 or d["external_noise"] or d["external_speech"]
+                             or d["external_noise_prob"] > 0 or d["external_speech_prob"] > 0)):
+        raise ValueError(
+            "data: remix_recipes is a list of {share > 0, speech: 'course' or one of "
+            f"{sorted(EXTERNAL_SPEECH)}, noise: 'train' or one of {sorted(EXTERNAL_NOISE)}, snr_db: "
+            "[low, high]} whose shares add up to 1; it needs remix_prob > 0 and replaces "
+            "external_noise / external_speech (leave those empty)")
     if not 0 <= d["reverb_prob"] <= 1 or len(d["reverb_rt60"]) != 2             or not 0.05 <= d["reverb_rt60"][0] <= d["reverb_rt60"][1] <= 2:
         raise ValueError("data: 0 <= reverb_prob <= 1 and reverb_rt60 is [low, high] within "
                          "[0.05, 2] seconds")

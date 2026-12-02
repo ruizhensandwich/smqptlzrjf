@@ -68,10 +68,11 @@ SETTING_KEYS = ("batch_size", "lr", "adam_betas", "weight_decay", "max_epochs", 
                 "init_discriminator", "loss_weights", "data.segment_seconds", "data.remix_prob",
                 "data.remix_snr_db", "data.gain_db", "data.speed_factors", "data.speed_prob",
                 "data.external_noise", "data.external_noise_prob", "data.external_speech",
-                "data.external_speech_prob", "data.reverb_prob", "data.reverb_rt60")
+                "data.external_speech_prob", "data.remix_recipes", "data.reverb_prob",
+                "data.reverb_rt60")
 # settings added after round 1: left out while switched off, so older rounds read as before
 NEWER_KEYS = ("select_by", "ema_decay", "init_discriminator", "loss_weights",
-              "data.reverb_prob", "data.reverb_rt60")
+              "data.remix_recipes", "data.reverb_prob", "data.reverb_rt60")
 
 
 def run_settings(cfg: dict) -> dict:
@@ -161,7 +162,8 @@ def render_submissions(data: dict) -> str:
     return "\n".join(lines)
 
 
-OUTSIDE = {"external_noise": {"esc50": "ESC-50 fold 1~4 잡음"},
+OUTSIDE = {"external_noise": {"esc50": "ESC-50 fold 1~4 잡음",
+                              "babble_zeroth": "Zeroth-Korean 105명의 말소리를 겹친 배경 말소리"},
            "external_speech": {"zeroth": "Zeroth-Korean 105명의 말소리"}}
 
 
@@ -172,6 +174,10 @@ def outside_data(ts: dict) -> str:
         name = ts.get(f"data.{key}")
         if name:
             used.append(f"{names.get(name, name)} (재혼합 항목의 {ts.get(f'data.{key}_prob', 0):.0%})")
+    for r in ts.get("data.remix_recipes") or []:
+        for key, name in (("external_speech", r["speech"]), ("external_noise", r["noise"])):
+            if name in OUTSIDE[key]:
+                used.append(f"{OUTSIDE[key][name]} (재혼합 항목의 {r['share']:.0%})")
     return (", ".join(used) + " · 학습에만 사용, 출처·사용 범위는 아래 외부 데이터 표") if used \
         else "없음 (배포 train 데이터만)"
 

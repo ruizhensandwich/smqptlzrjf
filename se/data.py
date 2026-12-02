@@ -33,8 +33,13 @@ REPO = Path(__file__).resolve().parents[1]
 SPLITS = ("train", "validation")
 # External noise pools for training (built by tools/make_external_noise.py, never committed).
 # ESC-50 fold 5 is the noise of the "newnoise" evaluation split and is never part of a pool.
-EXTERNAL_NOISE = {"esc50": "external/esc50/train_noise_16k.npy"}
+# "babble_zeroth" = several Zeroth-Korean talkers at once (tools/make_babble.py), built from the
+# training speech pool only: the 10 speakers left out of that pool are the talkers of the hard
+# set's babble subset and are never part of it.
+EXTERNAL_NOISE = {"esc50": "external/esc50/train_noise_16k.npy",
+                  "babble_zeroth": "external/zeroth/babble_noise_16k.npy"}
 HELD_OUT_ESC_FOLD = 5
+HELD_OUT_ZEROTH_SPEAKERS = ("174", "183", "189", "194", "197", "203", "204", "206", "209", "217")
 # External clean speech pools for training (tools/make_external_speech.py, never committed).
 EXTERNAL_SPEECH = {"zeroth": "external/zeroth/train_speech_16k.npy"}
 MANIFEST_COLUMNS = {"segment_id", "clean_path", "noisy_path", "sample_rate_hz", "num_samples",
@@ -102,15 +107,22 @@ def load_waveforms(split: str, root: Path | None = None, rebuild: bool = False) 
 
 
 def load_external_noise(name: str, root: Path | None = None) -> torch.Tensor:
-    """The pool `name` as float32 [clips, samples]; its list must not contain the held-out fold."""
+    """The pool `name` as float32 [clips, samples]; its list must not contain held-out material
+    (ESC-50 fold 5; for babble, the Zeroth speakers of the hard set's babble subset)."""
     if name not in EXTERNAL_NOISE:
         raise ValueError(f"unknown external noise {name!r}; known: {sorted(EXTERNAL_NOISE)}")
     path = (root or data_root()) / EXTERNAL_NOISE[name]
     if not path.is_file():
-        raise FileNotFoundError(f"{path} is missing: run python tools/make_external_noise.py --fetch")
+        tool = "make_babble.py" if name == "babble_zeroth" else "make_external_noise.py --fetch"
+        raise FileNotFoundError(f"{path} is missing: run python tools/{tool}")
     with open(path.with_suffix(".csv"), encoding="utf-8") as f:
-        folds = {int(r["fold"]) for r in csv.DictReader(f)}
-    if HELD_OUT_ESC_FOLD in folds:
+        rows = list(csv.DictReader(f))
+    if name == "babble_zeroth":
+        talkers = {t for r in rows for t in r["speakers"].split("|")}
+        if not talkers or talkers & set(HELD_OUT_ZEROTH_SPEAKERS):
+            raise ValueError(f"{path} lists no talker or one of the hard set's babble talkers "
+                             f"{sorted(talkers & set(HELD_OUT_ZEROTH_SPEAKERS))}")
+    elif HELD_OUT_ESC_FOLD in {int(r["fold"]) for r in rows}:
         raise ValueError(f"{path} contains fold {HELD_OUT_ESC_FOLD}, the newnoise evaluation noise")
     return torch.from_numpy(np.load(path, allow_pickle=False).astype(np.float32) / 32768.0)
 
@@ -223,6 +235,13 @@ class RemixedSpeech(Dataset):
     sample 0 with value 1, so the dry speech is inside the input unchanged and undelayed. The
     noise and its level are as without reverberation (SNR counts the dry speech).
 
+    With recipes the remixed items follow a list instead of the two probabilities above: each
+    recipe is {"share", "speech", "noise", "snr_db"}; a remixed item takes one recipe (drawn by
+    share) and with it its speech (None = pair i's clean file, or a [clips, samples] tensor used
+    like external_speech), its noise (None = another train pair's, or a [clips, samples] tensor
+    used like external_noise) and its SNR range. So speech and noise are chosen together, e.g.
+    "course speech + babble at 5-15 dB" next to "course speech + ESC-50 at -5-20 dB".
+
     Nothing is written to disk; the draws come from torch's global generator,
     so train.py's seed reproduces them. Only train data is used: the noise
     recordings are the same, their combinations, levels and the voices vary.
@@ -232,8 +251,11 @@ class RemixedSpeech(Dataset):
                  snr_db=(-5.0, 20.0), gain_db=(0.0, 0.0), speed_factors=(), speed_prob: float = 0.0,
                  external_noise: torch.Tensor | None = None, external_prob: float = 0.0,
                  external_speech: torch.Tensor | None = None, speech_prob: float = 0.0,
-                 reverb_prob: float = 0.0, reverb_rt60=(0.2, 0.6)):
+                 reverb_prob: float = 0.0, reverb_rt60=(0.2, 0.6), recipes=()):
         n = base.waveforms.shape[-1]
+        self.recipes = self._read_recipes(recipes, n)
+        if self.recipes and (remix_prob <= 0 or speech_prob > 0 or external_prob > 0):
+            raise ValueError("recipes need remix_prob > 0 and replace speech_prob / external_prob")
         if not 0 <= reverb_prob <= 1:
             raise ValueError("reverb_prob is a probability")
         self.reverb_prob = reverb_prob
@@ -290,6 +312,39 @@ class RemixedSpeech(Dataset):
         return len(self.base)
 
     @staticmethod
+    def _read_recipes(recipes, n: int) -> list[dict]:
+        """Recipes with their pools prepared: speech (clips, power, peak), noise (clips, power)."""
+        out = []
+        for r in recipes:
+            if set(r) != {"share", "speech", "noise", "snr_db"} or not r["share"] > 0 \
+                    or r["snr_db"][0] > r["snr_db"][1]:
+                raise ValueError("a recipe is {share > 0, speech, noise, snr_db [low, high]}")
+            speech, noise = r["speech"], r["noise"]
+            for pool in (speech, noise):
+                if pool is not None and (pool.dim() != 2 or pool.shape[-1] < n
+                                         or float(pool.double().pow(2).mean(-1).min()) <= 0):
+                    raise ValueError("a recipe's pool is [clips, samples] with clips at least as "
+                                     "long as the train files and none silent")
+            if speech is not None:
+                speech = speech[:, :n]
+                speech = (speech, speech.double().pow(2).mean(-1), speech.abs().amax(-1).tolist())
+            if noise is not None:
+                noise = (noise, noise.double().pow(2).mean(-1))
+            out.append({"share": float(r["share"]), "speech": speech, "noise": noise,
+                        "snr_db": tuple(r["snr_db"])})
+        if out and abs(sum(r["share"] for r in out) - 1) > 1e-6:
+            raise ValueError("the recipes' shares must add up to 1")
+        return out
+
+    def _recipe(self) -> dict:
+        u, total = float(torch.rand(())), 0.0
+        for r in self.recipes:
+            total += r["share"]
+            if u < total:
+                return r
+        return self.recipes[-1]
+
+    @staticmethod
     def _randint(high: int) -> int:
         return int(torch.randint(0, high, (1,))) if high > 1 else 0
 
@@ -316,10 +371,17 @@ class RemixedSpeech(Dataset):
     def _remixed(self, i: int):
         clean = self.base.waveforms[i, 1]
         power = self.clean_power[i]
-        if self.speech is not None and float(torch.rand(())) < self.speech_prob:
-            k = self._randint(len(self.speech))                  # same level as pair i's speech
-            scale = min(float(torch.sqrt(power / self.speech_power[k])), 0.99 / self.speech_peak[k])
-            clean, power = self.speech[k] * scale, self.speech_power[k] * scale ** 2
+        recipe = self._recipe() if self.recipes else None
+        if recipe is not None:
+            voices = recipe["speech"]
+        else:
+            voices = (self.speech, self.speech_power, self.speech_peak) \
+                if self.speech is not None and float(torch.rand(())) < self.speech_prob else None
+        if voices is not None:
+            pool, pool_power, pool_peak = voices
+            k = self._randint(len(pool))                         # same level as pair i's speech
+            scale = min(float(torch.sqrt(power / pool_power[k])), 0.99 / pool_peak[k])
+            clean, power = pool[k] * scale, pool_power[k] * scale ** 2
         if self.speed_prob > 0 and float(torch.rand(())) < self.speed_prob:
             ratio = self.speed_ratios[self._randint(len(self.speed_ratios))]
             clean = torch.from_numpy(resample_poly(
@@ -327,9 +389,14 @@ class RemixedSpeech(Dataset):
             power = clean.double().pow(2).mean()
         clean_seg = self._segment(self._reverberate(clean))     # [2, segment] if reverberated
         clean_seg, speech_seg = (clean_seg, clean_seg) if clean_seg.dim() == 1 else clean_seg
-        if self.external is not None and float(torch.rand(())) < self.external_prob:
-            j = self._randint(len(self.external))
-            noise, noise_power = self.external[j], self.external_power[j]
+        if recipe is not None:
+            outside = recipe["noise"]
+        else:
+            outside = (self.external, self.external_power) \
+                if self.external is not None and float(torch.rand(())) < self.external_prob else None
+        if outside is not None:
+            j = self._randint(len(outside[0]))
+            noise, noise_power = outside[0][j], outside[1][j]
         else:
             j = self.material[self._randint(len(self.material))]
             noise = self.base.waveforms[j, 0] - self.base.waveforms[j, 1]
@@ -338,7 +405,7 @@ class RemixedSpeech(Dataset):
             noise = torch.roll(noise, self._randint(self.segment))
         else:
             noise = self._segment(noise)
-        snr = self._uniform(*self.snr_db)
+        snr = self._uniform(*(recipe["snr_db"] if recipe is not None else self.snr_db))
         scale = torch.sqrt(power / (noise_power * 10 ** (snr / 10)))
         return speech_seg + noise * scale.float(), clean_seg
 

@@ -1,0 +1,97 @@
+{
+  "model": "mpsenet",
+  "model_args": {
+    "n_fft": 400,
+    "hop": 100,
+    "win": 400,
+    "dense_channel": 64,
+    "num_tsblocks": 4,
+    "n_heads": 4,
+    "beta": 2.0,
+    "compress_factor": 0.3,
+    "source_axes": true
+  },
+  "loss": "mpsenet",
+  "discriminator": "metric",
+  "init_discriminator": "weights/pretrained/metric_discriminator_semamba.pt",
+  "loss_weights": {
+    "metric": 0.2
+  },
+  "init_weights": "weights/candidates/mpsenet_ft_esc_pdisc_metric02_rir_ema.pt",
+  "data": {
+    "segment_seconds": 2.0,
+    "remix_prob": 0.6,
+    "gain_db": [
+      0.0,
+      0.0
+    ],
+    "remix_recipes": [
+      {
+        "share": 0.35,
+        "speech": "course",
+        "noise": "train",
+        "snr_db": [
+          -5.0,
+          20.0
+        ]
+      },
+      {
+        "share": 0.35,
+        "speech": "course",
+        "noise": "esc50",
+        "snr_db": [
+          -5.0,
+          20.0
+        ]
+      },
+      {
+        "share": 0.3,
+        "speech": "course",
+        "noise": "babble_zeroth",
+        "snr_db": [
+          5.0,
+          15.0
+        ]
+      }
+    ],
+    "reverb_prob": 0.3,
+    "reverb_rt60": [
+      0.2,
+      0.6
+    ]
+  },
+  "train": {
+    "seed": 1234,
+    "batch_size": 4,
+    "val_batch_size": 4,
+    "optimizer": "adamw",
+    "lr": 5e-05,
+    "adam_betas": [
+      0.8,
+      0.99
+    ],
+    "weight_decay": 0.01,
+    "scheduler": "exponential",
+    "lr_gamma": 0.99,
+    "max_epochs": 30,
+    "min_epochs": 8,
+    "patience": 8,
+    "min_delta": 0.003,
+    "select_by": [
+      "newnoise",
+      "hard:newlow"
+    ],
+    "watch": [
+      "tau",
+      "hard:babble",
+      "hard:reverb"
+    ],
+    "expect_epoch0": {
+      "validation": 3.329,
+      "newnoise": 3.47
+    },
+    "expect_tolerance": 0.01,
+    "ema_decay": 0.999
+  },
+  "note": "Stage 6, MP-SENet babble experiment. Starts from stage 5 experiment 8's averaged weights (mpsenet_ft_esc_pdisc_metric02_rir_ema.pt) and keeps its loss, discriminator start, reverberation (30 %) and selection. One change in the data: 18 % of the items are the course's own speech under background speech (data.remix_recipes, noise babble_zeroth: 3 to 8 Zeroth-Korean talkers of the 105 training-pool speakers at once, tools/make_babble.py, SNR 5 to 15 dB). The other 82 % keep experiment 8's proportions (as recorded 40 %, remixed with train noise 21 %, with ESC-50 folds 1-4 21 %; experiment 8 had 50 / 25 / 25). Zeroth is never the target (that was experiment 3, no gain) and TAU is not used. Learning rate 5e-5 (experiment 8 started at 1e-4 from the published weights), every epoch's weights kept: the choice is made in the ensemble's M slot, the selection score (new noise + newlow) does not see babble. The hard set's babble subset (watch only) uses the 10 Zeroth speakers left out of the pool."
+}

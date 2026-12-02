@@ -323,8 +323,13 @@ def test_dry_run_prints_every_term_and_overfits_two_files(small_data, monkeypatc
     loss = [float(x.split("| loss ")[1].split()[0]) for x in lines]
     assert loss[-1] < 0.9 * loss[0]                         # the same two files: it must fall
     assert not (small_data / "runs").exists()               # nothing written
-    with pytest.raises(SystemExit):                         # a loss without named terms
-        train.main(["--dry-steps", "1", "--device", "cpu"])
+    # a loss without named terms (or the metric discriminator): the trainer's own steps, timed
+    monkeypatch.setattr(train, "build_model", build_model)
+    assert train.main(["--dry-steps", "3", "--device", "cpu"]) == 0
+    out = capsys.readouterr().out
+    assert len([x for x in out.splitlines() if x.startswith("step")]) == 3
+    assert "s per step" in out and "min of training per epoch" in out
+    assert not (small_data / "runs").exists()
 
 
 # -- what the training loader may read --------------------------------------------------------

@@ -55,7 +55,7 @@ LFS_POINTER = b"version https://git-lfs.github.com/spec/"
 EXPECTED_SAMPLES = 48_000          # notice: evaluation inputs are 16 kHz mono, 3 s
 GIT_ENV = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
 # outside data named in a config -> the words README's outside-data table must hold
-OUTSIDE_DATA = {"esc50": "ESC-50", "zeroth": "Zeroth-Korean"}
+OUTSIDE_DATA = {"esc50": "ESC-50", "zeroth": "Zeroth-Korean", "babble_zeroth": "Zeroth-Korean"}
 
 
 class Report:
@@ -163,8 +163,10 @@ def readme_problems(readme: str, team: str | None, round_no: int, weights: dict 
         problems.append(f"모델 {weights.get('model')}의 출처·버전·적용 방식이 README에 없음 ('사용한 공개 코드' 표)")
     for part in parts:
         ts = part.get("train_settings") or {}
-        for key in ("data.external_noise", "data.external_speech"):
-            name = ts.get(key)
+        names = [ts.get(key) for key in ("data.external_noise", "data.external_speech")]
+        names += [r[k] for r in ts.get("data.remix_recipes") or [] for k in ("speech", "noise")
+                  if r[k] not in ("course", "train")]
+        for name in names:
             if name and (OUTSIDE_DATA.get(name, name) not in readme or "사용 범위" not in readme):
                 problems.append(f"외부 데이터 {name}의 출처·사용 범위·학습/검증 활용이 README 외부 데이터 표에 없음")
     return problems

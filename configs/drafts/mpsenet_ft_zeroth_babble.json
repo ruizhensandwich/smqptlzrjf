@@ -1,0 +1,52 @@
+{
+  "_status": "DRAFT, 2026-12-02. Not loadable by train.py yet: se/config.py rejects unknown keys, and the keys marked NEW below do not exist. Nothing here has been run.",
+  "_needs": [
+    "tools/make_babble.py (NEW): a babble noise pool from the Zeroth training pool (105 speakers, data/external/zeroth/train_speech_16k.npy + its clip list). Per clip: 6 to 10 different speakers, each with silence removed (20 ms frames more than 40 dB below that utterance's 90th percentile dropped), every talker at the same active RMS, summed; reject a clip when one talker holds more than half of the energy in too many 200 ms windows. The 10 speakers left out of the pool (174, 183, 189, 194, 197, 203, 204, 206, 209, 217) are the hard set's babble talkers and must never enter (loader check + test, as for ESC-50 fold 5).",
+    "se/data.py + se/config.py (NEW): data.remix_recipes, a list of {share, speech, noise, snr_db} for the remixed items; today there is one external noise pool and the speech and noise draws are independent.",
+    "The Zeroth pool on the RunPod volume has not been checked since the move (the 10 GB of original flac files stayed on the GCP VM)."
+  ],
+  "_open_questions": [
+    "TAU is not in this draft. The request named 'Zeroth + TAU/ESC-50' for the 35 %, but TAU Urban Acoustic Scenes is the held-out tau / taulow judge and the README states it is never used for training. Only ESC-50 folds 1-4 are used here until that is decided.",
+    "Stage 5 experiment 3 already added Zeroth speech to half of the remixed items: no gain in the ensemble (-0.002 / -0.007 / -0.008 / -0.003, babble -0.032). The 35 % recipe below repeats that ingredient; the new part is the babble recipe.",
+    "Start weights: experiment 8 EMA (keeps the reverberation gain, reverb stays at 30 %) or experiment 6 EMA (then reverb_prob 0).",
+    "Babble at 6-10 equal talkers does not cover the hard set's 3-6 talkers; 4-8 is the alternative."
+  ],
+  "model": "mpsenet",
+  "model_args": {"n_fft": 400, "hop": 100, "win": 400, "dense_channel": 64, "num_tsblocks": 4, "n_heads": 4, "beta": 2.0, "compress_factor": 0.3, "source_axes": true},
+  "loss": "mpsenet",
+  "discriminator": "metric",
+  "init_discriminator": "weights/pretrained/metric_discriminator_semamba.pt",
+  "loss_weights": {"metric": 0.2},
+  "init_weights": "weights/candidates/mpsenet_ft_esc_pdisc_metric02_rir_ema.pt",
+  "data": {
+    "segment_seconds": 2.0,
+    "remix_prob": 0.5,
+    "remix_snr_db": [-5.0, 20.0],
+    "gain_db": [0.0, 0.0],
+    "remix_recipes (NEW)": [
+      {"share": 0.7, "speech": "zeroth", "noise": "esc50", "snr_db": [-5.0, 20.0], "_of_all_items": "35 %"},
+      {"share": 0.3, "speech": "course", "noise": "babble_zeroth", "snr_db": [0.0, 20.0], "_of_all_items": "15 %; SNR from 0 dB so the target stays 7.8 dB above each of 6 equal talkers"}
+    ],
+    "reverb_prob": 0.3,
+    "reverb_rt60": [0.2, 0.6]
+  },
+  "train": {
+    "seed": 1234,
+    "batch_size": 4,
+    "val_batch_size": 4,
+    "optimizer": "adamw",
+    "lr": 5e-05,
+    "adam_betas": [0.8, 0.99],
+    "weight_decay": 0.01,
+    "scheduler": "exponential",
+    "lr_gamma": 0.99,
+    "max_epochs": 30,
+    "min_epochs": 8,
+    "patience": 8,
+    "min_delta": 0.01,
+    "select_by": ["newnoise", "hard:newlow"],
+    "watch": ["tau", "hard:babble"],
+    "ema_decay": 0.999
+  },
+  "note": "Draft. One change against stage 5 experiment 8 would be two (Zeroth speech with ESC-50 noise, and babble): run them as two experiments if the cause of a change has to be told apart."
+}

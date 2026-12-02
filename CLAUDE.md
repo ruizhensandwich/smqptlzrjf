@@ -312,6 +312,10 @@ GPU 서버(GCP 서울 리전 L4/T4 할당량 1 — 프로젝트는 로컬 `gclou
   처음 듣는 잡음 쪽은 5~7 epoch가 최고이고 그 뒤 내려가며 validation만 계속 오른다. babble은 EMA 4 epoch 3.289가 최고, 이후 하락(raw 14 epoch 3.032). alpha_db 3.13 → 3.80 → 3.31(7 epoch) → 4.07(14 epoch): 뒤로 갈수록 출력이 작아진다. broadband_noise 2.506 → 2.608, hf_channel 2.583 → 2.640(EMA). tooth_brushing 1개가 −1.02.
   **앙상블 L 자리 점수(채택 기준), 어려운 전체·저역·taulow, 위상 진단, WiSE-FT는 아직 재지 않았다.** 가중치는 Pod `runs/20261202-081818_tfloco_6a/`와 로컬 같은 경로(git 제외)에 있고 `weights/candidates/`에는 아직 넣지 않았다.
   Pod의 저장소 폴더에는 git 기록이 없어 바뀐 파일은 scp로 넣는다. 직접 SSH 주소는 프록시(`<pod>-…@ssh.runpod.io`, `-tt` 필요)로 들어가 `$RUNPOD_PUBLIC_IP`·`$RUNPOD_TCP_PORT_22`를 읽으면 나온다. 옛 Pod `se-4090`(`9hj7hwc2koufrz`)은 정지 상태로 남아 있다.
+- **6-A 후속 로컬 점검**(2026-12-02, `results/stage6/report.md` 뒷부분). tooth_brushing 1개의 −1.02는 **120 Hz 아래의 짧은 충격음(2.10~2.20초)을 이어 학습한 가중치가 그대로 통과시킨 것**이다(공개 가중치는 그 대역을 항상 −20 dB로 누른다). EMA 출력의 0~300 Hz만 공개 것으로 바꾸면 3.847로 회복. 과억제·음량·위상 문제가 아니고 WiSE-FT 0.5 / 0.7 / 0.85로도 줄지 않는다(2.77~2.78).
+  WiSE-FT 후보 `runs/wise/tfloco_6a_ema_{0.5,0.7,0.85}.pt`. L 자리 채점 도구 `tools/stage6_score.py`(멤버 이름 L = 공개, E = EMA, A = raw, X/Y/Z = 보간, F, R; 단독·위상 진단·앙상블 + PCS 0.5·팀원 후처리 호환) → `results/stage6/l_slot.md`, Pod용 실행 스크립트는 로컬 `runs/_transfer/6a/run_stage6_score.sh`. **아직 실행 전.**
+  모델 비교표에 6-A가 빠졌던 이유: 비교표는 `evaluate.py`가 돈 장비의 `results/model_board.csv`에만 줄이 붙는다. 다른 장비에서 채점한 실행은 `results/runs/<실행>/`을 가져온 뒤 `python tools/model_board.py --add <실행>`으로 넣는다.
+  `configs/drafts/mpsenet_ft_zeroth_babble.json`은 초안이다(읽히지 않는 키 포함, babble 풀·`remix_recipes` 코드 필요, TAU는 넣지 않음).
 - 학습 곡선의 모양: 60 epoch쯤 3.0, 80 epoch 이후 시간당 +0.03 이하, 막바지에 train만 오르고 validation이 멈춤.
   중단 조건은 `min_delta 0.01`, `patience 25`, `min_epochs 40`, `max_epochs 150`(사용자와 합의), 끝나면 VM 정지.
 

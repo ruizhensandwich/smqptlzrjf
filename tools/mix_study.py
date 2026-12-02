@@ -99,6 +99,10 @@ def apply_gain(spec: str | None, name: str, noisy: np.ndarray, y: np.ndarray) ->
     """spec: 'L:const:1.48' or 'L:proj:1.48:1.2:1.8' (member, method, const[, lo, hi]); other members unchanged."""
     if not spec:
         return y
+    if "," in spec:                       # several members: 'L:proj:1.48:1.2:1.8,E:proj:1.48:1.2:1.8'
+        for one in spec.split(","):
+            y = apply_gain(one, name, noisy, y)
+        return y
     parts = spec.split(":")
     if parts[0] != name:
         return y

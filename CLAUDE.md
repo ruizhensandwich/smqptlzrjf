@@ -316,6 +316,11 @@ GPU 서버(GCP 서울 리전 L4/T4 할당량 1 — 프로젝트는 로컬 `gclou
   WiSE-FT 후보 `runs/wise/tfloco_6a_ema_{0.5,0.7,0.85}.pt`. L 자리 채점 도구 `tools/stage6_score.py`(멤버 이름 L = 공개, E = EMA, A = raw, X/Y/Z = 보간, F, R; 단독·위상 진단·앙상블 + PCS 0.5·팀원 후처리 호환) → `results/stage6/l_slot.md`, Pod용 실행 스크립트는 로컬 `runs/_transfer/6a/run_stage6_score.sh`. **아직 실행 전.**
   모델 비교표에 6-A가 빠졌던 이유: 비교표는 `evaluate.py`가 돈 장비의 `results/model_board.csv`에만 줄이 붙는다. 다른 장비에서 채점한 실행은 `results/runs/<실행>/`을 가져온 뒤 `python tools/model_board.py --add <실행>`으로 넣는다.
   `configs/drafts/mpsenet_ft_zeroth_babble.json`은 초안이다(읽히지 않는 키 포함, babble 풀·`remix_recipes` 코드 필요, TAU는 넣지 않음).
+- **6-A L 자리 채점**(2026-12-02, Pod `hucj9bwfn5ur6i`, 표 전체 `results/stage6/l_slot.md`, 요약 `results/stage6/report.md` 끝). 후보 E = 7 epoch EMA, A = raw, X / Y / Z = 공개와 EMA의 보간 0.5 / 0.7 / 0.85. 앙상블(후보 0.5 + F 0.2 + R 0.3, 크기 평균 + 후보 위상 + PCS 0.5; validation / 새 잡음 / 어려운 / 저역 / tau / taulow):
+  공개 L(현재 제출) 3.511 / 3.659 / 2.708 / 3.362 / 3.595 / 2.618(reverb 1.992, babble 3.306), **E 3.531 / 3.676 / 2.836 / 3.376 / 3.594 / 2.636**(reverb **2.474**, babble 3.292), **X 3.537 / 3.688 / 2.751 / 3.393 / 3.618 / 2.643**(reverb 2.075, babble 3.335), Y 3.537 / 3.687 / 2.791 / 3.393 / 3.613 / 2.646(reverb 2.236), Z 3.536 / 3.683 / 2.822 / 3.387 / 3.605 / 2.643(reverb 2.386). raw는 모든 곳에서 EMA 이하.
+  단독 이득(+0.09~+0.24)은 앙상블에서 +0.02 안팎으로 줄고, 잔향만 크게 남는다(E 어려운 +0.127, 구간 +0.109~+0.147). E는 tau −0.001·babble −0.014. 보간 X·Y는 잔향 없는 묶음 전부에서 E보다 낫고 6종 모두 구간이 0 위(+0.018~+0.031)지만 잔향 이득은 비율만큼만 남는다. broadband_noise·hf_channel은 앙상블에서 +0.01~+0.03.
+  위상: 새 위상이 옛 위상보다 낫다(새 크기 + 옛 위상 −0.012~−0.029). 저역 검증셋도 오른다(tooth_brushing의 저역 충격음은 일반적 약점이 아님). 팀원 후처리(PCS 0.418 + EQ, 조정 없음)를 얹어도 순서는 같고 차이는 줄어든다(X 6종 모두 0 위, E는 tau −0.012).
+  비율은 다시 찾지 않았다. **제출 후보는 아직 그대로다(L 자리 교체와 후보 선택은 사용자 결정 대기).** 멤버 출력은 Pod `runs/mix_study/`(L, A, E, X, Y, Z, F, R), 파일별 점수는 로컬 `runs/mix_study/scores_stage6/`.
 - 학습 곡선의 모양: 60 epoch쯤 3.0, 80 epoch 이후 시간당 +0.03 이하, 막바지에 train만 오르고 validation이 멈춤.
   중단 조건은 `min_delta 0.01`, `patience 25`, `min_epochs 40`, `max_epochs 150`(사용자와 합의), 끝나면 VM 정지.
 

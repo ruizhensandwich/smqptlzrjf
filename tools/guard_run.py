@@ -24,6 +24,8 @@ import argparse
 import csv
 import json
 import math
+import os
+import signal
 import subprocess
 import sys
 import time
@@ -67,6 +69,36 @@ def verdict(history: list[dict], limits: dict = LIMITS) -> str:
     return ""
 
 
+def stop_tree(proc: subprocess.Popen, grace: float = 60.0) -> None:
+    """Stop the training process AND every process it started.
+
+    The trainer's helper processes (data loader workers, the PESQ pool) are forked after CUDA is up
+    and keep the device open: if only the trainer is stopped they can hold its GPU memory, and the
+    next run on the same card dies of memory shortage (6-B, 2026-12-03: 17.9 GB stayed taken).
+    The trainer runs in its own session (see main), so the whole group can be signalled.
+    """
+    def signal_all(sig) -> None:
+        if os.name == "posix":
+            try:
+                os.killpg(proc.pid, sig)
+                return
+            except (ProcessLookupError, PermissionError):
+                pass
+        if proc.poll() is None:
+            proc.send_signal(sig)
+
+    signal_all(signal.SIGTERM)
+    try:
+        proc.wait(grace)
+    except subprocess.TimeoutExpired:
+        pass
+    if os.name == "posix":
+        signal_all(signal.SIGKILL)          # whatever of the group is still there
+    elif proc.poll() is None:
+        proc.kill()
+    proc.wait()
+
+
 def close_run(run: Path, python: str) -> None:
     """Finish a stopped run at its last finished epoch (summary, score of best.pt)."""
     if not (run / "last.pt").is_file():
@@ -96,7 +128,7 @@ def main(argv=None) -> int:
     cmd = [sys.executable, "train.py", "--config", args.config, "--tag", args.tag]
     if args.note:
         cmd += ["--note", args.note]
-    train = subprocess.Popen(cmd, cwd=ROOT)
+    train = subprocess.Popen(cmd, cwd=ROOT, start_new_session=(os.name == "posix"))
     run, reason, seen = None, "", -1
     while train.poll() is None:
         time.sleep(args.poll)
@@ -115,12 +147,7 @@ def main(argv=None) -> int:
         reason = verdict(history, limits)
         if reason:
             print(f"guard: stopping the run after epoch {int(seen)}: {reason}", flush=True)
-            train.terminate()
-            try:
-                train.wait(60)
-            except subprocess.TimeoutExpired:
-                train.kill()
-                train.wait()
+            stop_tree(train)
             close_run(run, sys.executable)
             break
     code = train.returncode

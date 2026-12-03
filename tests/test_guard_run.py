@@ -39,3 +39,34 @@ def test_baseline_drop_needs_three_epochs_in_a_row():
 def test_not_finite_stops_at_once():
     assert verdict([START, row(1, loss=math.nan)]).startswith("nan: train_loss")
     assert verdict([START, row(1), row(2, val=math.inf)]).startswith("nan: validation_pesq_wb")
+
+
+def test_a_stopped_run_takes_its_helper_processes_with_it():
+    """6-B: helpers of a stopped trainer kept 17.9 GB of the GPU and the next run died."""
+    import os
+    import subprocess
+    import sys
+    import time
+
+    import pytest
+
+    from tools.guard_run import stop_tree
+
+    if os.name != "posix":
+        pytest.skip("process groups: POSIX only (the pod)")
+    code = ("import subprocess, sys, time;"
+            "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(600)']);"
+            "print(c.pid, flush=True); time.sleep(600)")
+    parent = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True,
+                              start_new_session=True)
+    child = int(parent.stdout.readline())
+    stop_tree(parent, grace=5)
+    assert parent.poll() is not None
+    for _ in range(50):
+        try:
+            os.kill(child, 0)
+        except ProcessLookupError:
+            break
+        time.sleep(0.1)
+    else:
+        raise AssertionError("the helper process outlived the stopped run")

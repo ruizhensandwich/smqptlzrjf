@@ -163,6 +163,7 @@ def render_submissions(data: dict) -> str:
 
 
 OUTSIDE = {"external_noise": {"esc50": "ESC-50 fold 1~4 잡음",
+                              "esc50_wide": "ESC-50 fold 1~4 잡음 중 광대역·고역·정상 잡음",
                               "babble_zeroth": "Zeroth-Korean 105명의 말소리를 겹친 배경 말소리"},
            "external_speech": {"zeroth": "Zeroth-Korean 105명의 말소리"}}
 

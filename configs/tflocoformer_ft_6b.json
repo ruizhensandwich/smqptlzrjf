@@ -1,0 +1,115 @@
+{
+  "model": "tflocoformer",
+  "model_args": {},
+  "loss": "tflocoformer",
+  "init_weights": "weights/candidates/tfloco_6a_ema.pt",
+  "data": {
+    "segment_seconds": 2.0,
+    "remix_prob": 0.6,
+    "gain_db": [
+      0.0,
+      0.0
+    ],
+    "reverb_prob": 0.2,
+    "reverb_rt60": [
+      0.2,
+      0.6
+    ],
+    "remix_recipes": [
+      {
+        "share": 0.25,
+        "speech": "course",
+        "noise": "train",
+        "snr_db": [
+          -5.0,
+          20.0
+        ]
+      },
+      {
+        "share": 0.25,
+        "speech": "course",
+        "noise": "esc50",
+        "snr_db": [
+          -5.0,
+          20.0
+        ]
+      },
+      {
+        "share": 0.2,
+        "speech": "course",
+        "noise": "train_wide",
+        "snr_db": [
+          -5.0,
+          15.0
+        ]
+      },
+      {
+        "share": 0.15,
+        "speech": "course",
+        "noise": "esc50_wide",
+        "snr_db": [
+          -5.0,
+          15.0
+        ]
+      },
+      {
+        "share": 0.15,
+        "speech": "course",
+        "noise": "synth_wide",
+        "snr_db": [
+          -5.0,
+          15.0
+        ]
+      }
+    ]
+  },
+  "train": {
+    "seed": 1234,
+    "batch_size": 2,
+    "val_batch_size": 4,
+    "accum_steps": 2,
+    "optimizer": "adamw",
+    "lr": 2e-05,
+    "min_lr": 2e-06,
+    "adam_betas": [
+      0.9,
+      0.999
+    ],
+    "weight_decay": 0.01,
+    "scheduler": "cosine",
+    "warmup_steps": 100,
+    "grad_clip": 5.0,
+    "freeze": [],
+    "grad_checkpoint": false,
+    "max_epochs": 12,
+    "min_epochs": 5,
+    "patience": 5,
+    "min_delta": 0.003,
+    "select_by": [
+      "newnoise",
+      "hard:newlow"
+    ],
+    "watch": [
+      "tau",
+      "taulow",
+      "hard:babble",
+      "hard:reverb"
+    ],
+    "expect_epoch0": {
+      "validation": 3.413,
+      "newnoise": 3.582
+    },
+    "expect_tolerance": 0.01,
+    "ema_decay": 0.999,
+    "save_every_epoch": true,
+    "disc_warmup_batches": 324,
+    "metric_ramp_batches": 648,
+    "disc_lr": 5e-05
+  },
+  "note": "Stage 6, experiment B. TF-Locoformer continued from 6-A's averaged weights (epoch 7). Two changes against 6-A, asked for together (user decision 2026-12-03): (1) the PESQ-predicting metric discriminator (start: SEMamba's published one, generator term 0.05), kept from disturbing the start weights by 324 discriminator-only batches before the generator's first step and a linear rise of the term over the next 648 batches (one epoch); (2) more wide noise: of all items 12 % are remixed with the train noises that are flat, high-band or steady inside the speech band (se/data.py WIDE_LIMITS), 9 % with such ESC-50 fold 1-4 clips and 9 % with steady synthetic noise (tilted, high-band or channel-shaped), all at -5 to 15 dB; as recorded 40 %, train noise 15 %, ESC-50 15 %. Reverberation stays at 20 % of all items. Learning rate 2e-5 (6-A: 5e-5), cosine over 12 epochs, every epoch's raw and averaged weights kept for the comparison in the ensemble and for interpolation. No TAU, no ESC-50 fold 5.",
+  "discriminator": "metric",
+  "init_discriminator": "weights/pretrained/metric_discriminator_semamba.pt",
+  "loss_weights": {
+    "metric": 0.05
+  }
+}

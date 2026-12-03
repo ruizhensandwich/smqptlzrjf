@@ -109,7 +109,7 @@ def _spectrum(wave: torch.Tensor, compress: float = 0.3):
     return mag.pow(compress), pha, com, mag
 
 
-def tflocoformer_terms(model, noisy: torch.Tensor, clean: torch.Tensor):
+def tflocoformer_terms(model, noisy: torch.Tensor, clean: torch.Tensor, keep: dict | None = None):
     """Loss terms of a waveform model with `train_forward(noisy[B, T]) -> [B, T]`.
 
     Everything from the model's output on is float32 with autocast off (STFT, atan2, the terms).
@@ -117,6 +117,8 @@ def tflocoformer_terms(model, noisy: torch.Tensor, clean: torch.Tensor):
     phase comes from atan2 of the output's STFT, whose gradient grows as 1 / magnitude; below
     PHASE_FLOOR it is scaled by magnitude / PHASE_FLOOR so that near-silent bins cannot dominate.
     aux: alpha in dB and the RMS of the raw output per item (to watch the level).
+    keep (a dict, optional) receives "clean" and "audio" = alpha * output at the input's own
+    level (with gradient): what a metric discriminator compares (se/trainers.py).
     """
     estimate = model.train_forward(noisy)
     with torch.autocast(device_type=noisy.device.type, enabled=False):
@@ -124,6 +126,8 @@ def tflocoformer_terms(model, noisy: torch.Tensor, clean: torch.Tensor):
         clean = clean[..., :estimate.shape[-1]]
         alpha = level_gain(clean, estimate)
         scale = 1 / noisy.std(dim=-1, keepdim=True).nan_to_num(0.).clamp_min(1e-8)
+        if keep is not None:
+            keep.update({"clean": clean, "audio": estimate * alpha[:, None]})
         y, c = estimate * alpha[:, None] * scale, clean * scale
         y_mag, y_pha, y_com, y_lin = _spectrum(y)
         c_mag, c_pha, c_com, _ = _spectrum(c)
@@ -136,6 +140,11 @@ def tflocoformer_terms(model, noisy: torch.Tensor, clean: torch.Tensor):
         aux = {"alpha_db": 20 * torch.log10(alpha),
                "out_rms": estimate.detach().pow(2).mean(-1).sqrt()}
     return terms, aux
+
+
+def compressed_magnitude(wave: torch.Tensor) -> torch.Tensor:
+    """[B, T] -> magnitude ** 0.3 of an STFT 400/100, the metric discriminator's input."""
+    return _spectrum(wave)[0]
 
 
 def tflocoformer(model, noisy: torch.Tensor, clean: torch.Tensor) -> torch.Tensor:

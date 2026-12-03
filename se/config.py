@@ -63,6 +63,14 @@ TRAIN_DEFAULTS = {
     # the first training step (wrong weights, padding, normalisation ...).
     "expect_epoch0": {},
     "expect_tolerance": 0.005,
+    # Metric discriminator with a loss of named terms (TF-Locoformer; se/trainers.py
+    # MetricTermsTrainer). Before the generator's first step the discriminator alone trains for
+    # disc_warmup_batches batches on the start weights' outputs (the generator does not move);
+    # then the generator's metric term rises linearly from 0 to its weight over
+    # metric_ramp_batches batches. disc_lr: the discriminator's learning rate (0 = lr), constant.
+    "disc_warmup_batches": 0,
+    "metric_ramp_batches": 0,
+    "disc_lr": 0.0,
 }
 
 # Training data. The defaults are the course example: every pair whole, as recorded.
@@ -83,8 +91,10 @@ DATA_DEFAULTS = {
     "external_speech_prob": 0.0,     # share of remixed items whose speech comes from that pool
     # Non-empty: the remixed items follow these recipes instead of external_noise_prob /
     # external_speech_prob / remix_snr_db. Each is {"share": 0.3, "speech": "course" | "zeroth",
-    # "noise": "train" | "esc50" | "babble_zeroth", "snr_db": [low, high]}; shares add up to 1,
-    # "course" = the item's own clean file, "train" = the noise of another train pair.
+    # "noise": "train" | "esc50" | "babble_zeroth" | "train_wide" | "esc50_wide" | "synth_wide",
+    # "snr_db": [low, high]}; shares add up to 1, "course" = the item's own clean file, "train" =
+    # the noise of another train pair. The *_wide names are the flat, high-band or steady
+    # speech-band noises of that source (se/data.py WIDE_LIMITS); synth_wide is made per item.
     "remix_recipes": [],
     "reverb_prob": 0.0,              # share of all items whose speech is reverberated (se/rir.py);
                                      # the target stays the dry speech
@@ -132,15 +142,17 @@ def validate(cfg: dict) -> dict:
     if cfg["loss"] not in LOSSES:
         raise ValueError(f"unknown loss {cfg['loss']!r}; registered: {sorted(LOSSES)}")
     from se.arch.metric_discriminator import DISCRIMINATORS
+    from se.losses import TERM_LOSSES as _TERMS
     if cfg["discriminator"] and (cfg["discriminator"] not in DISCRIMINATORS
-                                 or cfg["loss"] != "mpsenet"):
+                                 or cfg["loss"] not in ("mpsenet", *_TERMS)):
         raise ValueError(f"discriminator must be '' or one of {sorted(DISCRIMINATORS)} and "
-                         "needs the loss 'mpsenet'")
+                         f"needs the loss 'mpsenet' or one of {sorted(_TERMS)}")
     if cfg["init_discriminator"] and not cfg["discriminator"]:
         raise ValueError("init_discriminator needs a discriminator")
     from se.losses import MPSENET_WEIGHTS, TERM_LOSSES
     lw = cfg["loss_weights"]
-    terms = ((*MPSENET_WEIGHTS, "metric") if cfg["discriminator"]
+    terms = ((*TERM_LOSSES[cfg["loss"]][1], "metric") if cfg["discriminator"]
+             and cfg["loss"] in TERM_LOSSES else (*MPSENET_WEIGHTS, "metric") if cfg["discriminator"]
              else tuple(TERM_LOSSES[cfg["loss"]][1]) if cfg["loss"] in TERM_LOSSES else ())
     if not isinstance(lw, dict) or any(k not in terms for k in lw) \
             or any(isinstance(v, bool) or not isinstance(v, (int, float)) or v < 0
@@ -151,7 +163,7 @@ def validate(cfg: dict) -> dict:
     if not 0 <= d["speed_prob"] <= 1 or any(not 0.5 <= f <= 2 for f in d["speed_factors"]) \
             or (d["speed_prob"] > 0 and not (d["speed_factors"] and d["remix_prob"] > 0)):
         raise ValueError("data: speed_prob needs speed_factors within [0.5, 2] and remix_prob > 0")
-    from se.data import EXTERNAL_NOISE
+    from se.data import EXTERNAL_NOISE, WIDE_NOISE
     if d["external_noise"] not in ("", *EXTERNAL_NOISE) or not 0 <= d["external_noise_prob"] <= 1 \
             or (d["external_noise_prob"] > 0 and not (d["external_noise"] and d["remix_prob"] > 0)):
         raise ValueError(f"data: external_noise is '' or one of {sorted(EXTERNAL_NOISE)}; "
@@ -165,14 +177,16 @@ def validate(cfg: dict) -> dict:
             not isinstance(r, dict) or set(r) != {"share", "speech", "noise", "snr_db"}
             or isinstance(r["share"], bool) or not isinstance(r["share"], (int, float))
             or not r["share"] > 0 or r["speech"] not in ("course", *EXTERNAL_SPEECH)
-            or r["noise"] not in ("train", *EXTERNAL_NOISE) or not isinstance(r["snr_db"], list)
+            or r["noise"] not in ("train", *EXTERNAL_NOISE, *WIDE_NOISE)
+            or not isinstance(r["snr_db"], list)
             or len(r["snr_db"]) != 2 or r["snr_db"][0] > r["snr_db"][1] for r in recipes) \
             or (recipes and (abs(sum(r["share"] for r in recipes) - 1) > 1e-6
                              or d["remix_prob"] <= 0 or d["external_noise"] or d["external_speech"]
                              or d["external_noise_prob"] > 0 or d["external_speech_prob"] > 0)):
         raise ValueError(
             "data: remix_recipes is a list of {share > 0, speech: 'course' or one of "
-            f"{sorted(EXTERNAL_SPEECH)}, noise: 'train' or one of {sorted(EXTERNAL_NOISE)}, snr_db: "
+            f"{sorted(EXTERNAL_SPEECH)}, noise: 'train' or one of "
+            f"{sorted((*EXTERNAL_NOISE, *WIDE_NOISE))}, snr_db: "
             "[low, high]} whose shares add up to 1; it needs remix_prob > 0 and replaces "
             "external_noise / external_speech (leave those empty)")
     if not 0 <= d["reverb_prob"] <= 1 or len(d["reverb_rt60"]) != 2             or not 0.05 <= d["reverb_rt60"][0] <= d["reverb_rt60"][1] <= 2:
@@ -195,10 +209,17 @@ def validate(cfg: dict) -> dict:
             or any(not isinstance(f, str) or not f for f in t["freeze"]):
         raise ValueError("train: warmup_steps >= 0 (cosine only), accum_steps >= 1, grad_clip >= 0, "
                          "grad_checkpoint true|false, freeze = list of parameter name prefixes")
-    if cfg["discriminator"] and (t["scheduler"] == "cosine" or t["accum_steps"] > 1
-                                 or t["grad_clip"] > 0):
+    if cfg["discriminator"] and cfg["loss"] == "mpsenet" and (
+            t["scheduler"] == "cosine" or t["accum_steps"] > 1 or t["grad_clip"] > 0):
         raise ValueError("train: cosine, accum_steps and grad_clip are not built into the "
-                         "metric-discriminator trainer")
+                         "MP-SENet metric-discriminator trainer")
+    staged = cfg["discriminator"] and cfg["loss"] in TERM_LOSSES
+    if not whole(t["disc_warmup_batches"]) or t["disc_warmup_batches"] < 0 \
+            or not whole(t["metric_ramp_batches"]) or t["metric_ramp_batches"] < 0 \
+            or isinstance(t["disc_lr"], bool) or t["disc_lr"] < 0 \
+            or ((t["disc_warmup_batches"] or t["metric_ramp_batches"] or t["disc_lr"]) and not staged):
+        raise ValueError("train: disc_warmup_batches >= 0, metric_ramp_batches >= 0, disc_lr >= 0; "
+                         f"they need a discriminator with one of the losses {sorted(TERM_LOSSES)}")
     sets = t["select_by"]
     if not isinstance(sets, list) or not sets or len(set(sets)) != len(sets) or any(
             not isinstance(s, str) or s.split(":")[0] not in SELECT_SPLITS or s.count(":") > 1

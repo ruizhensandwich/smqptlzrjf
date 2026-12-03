@@ -52,3 +52,6 @@ runs_*.log
 # Downloads as published (the converted copy weights/pretrained/mpsenet_dns.pt is committed)
 /weights/pretrained/mpsenet/
 /weights/pretrained/mpsenet_vb.pt
+
+# Copies of earlier submission weights (the same files are under weights/candidates/)
+/weights/backups/

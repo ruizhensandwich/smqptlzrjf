@@ -20,8 +20,8 @@ from torch.nn import functional as F
 
 from se.arch.metric_discriminator import DISCRIMINATORS
 from se.ema import WeightAverage
-from se.losses import (LOSSES, METRIC_WEIGHT, MPSENET_WEIGHTS, TERM_LOSSES, mpsenet_terms,
-                       weighted)
+from se.losses import (LOSSES, METRIC_WEIGHT, MPSENET_WEIGHTS, TERM_LOSSES, compressed_magnitude,
+                       mpsenet_terms, weighted)
 from se.metrics import pesq_pair
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -277,5 +277,129 @@ class MetricGANTrainer(Trainer):
         self.scheduler_d.load_state_dict(state["scheduler_d"])
 
 
+class MetricTermsTrainer(Trainer):
+    """A loss of named terms (TF-Locoformer) plus the PESQ-predicting discriminator.
+
+    The plain trainer's steps (gradient accumulation, clipping, cosine schedule, weight
+    average) stay as they are; per batch this adds, as in MetricGANTrainer:
+      discriminator step  D(clean, clean) -> 1 and D(clean, output) -> (PESQ - 1) / 3.5, on the
+                          compressed STFT magnitudes of the clean speech and of alpha * output
+                          (the level-corrected output the loss compares, se/losses.py);
+      generator term      weight * (D(clean, output) - 1)^2 added to the loss.
+    Two settings keep a new discriminator from disturbing start weights that are already good:
+      train.disc_warmup_batches  before the generator's first step the discriminator alone
+                                 trains that many batches on the start weights' outputs;
+      train.metric_ramp_batches  the generator term's weight then rises linearly from 0.
+    The discriminator has its own optimizer at train.disc_lr (constant).
+    """
+
+    def __init__(self, model, cfg: dict, device, pool=None):
+        super().__init__(model, cfg, device, pool)
+        self.pool = pool
+        self.terms_fn, defaults = TERM_LOSSES[cfg["loss"]]
+        self.weights = {**defaults, "metric": METRIC_WEIGHT, **cfg["loss_weights"]}
+        print(f"loss weights: {self.weights}", flush=True)
+        self.disc = DISCRIMINATORS[cfg["discriminator"]]().to(device)
+        if cfg["init_discriminator"]:
+            start = torch.load(ROOT / cfg["init_discriminator"], map_location=device,
+                               weights_only=True)
+            self.disc.load_state_dict(start["state_dict"])
+            print(f"discriminator starts from {cfg['init_discriminator']} ({start['source']})",
+                  flush=True)
+        self.optimizer_d = make_optimizer(self.disc.parameters(),
+                                          {**self.t, "lr": self.t["disc_lr"] or self.t["lr"]})
+        self.warm_batches, self.metric_batches = 0, 0     # discriminator-only / generator batches
+        self._pesq_sum, self._pesq_n = 0.0, 0
+
+    def metric_weight(self) -> float:
+        """The generator term's weight for the next batch (the ramp)."""
+        ramp = self.t["metric_ramp_batches"]
+        return self.weights["metric"] * (min(1.0, (self.metric_batches + 1) / ramp) if ramp else 1.0)
+
+    def _pesq(self, clean: torch.Tensor, audio: torch.Tensor):
+        pairs = list(zip(clean.cpu().numpy(), audio.cpu().numpy()))
+        scores = np.array(list(self.pool.map(pesq_pair, pairs)) if self.pool
+                          else [pesq_pair(p) for p in pairs])
+        if not np.all(np.isfinite(scores)):
+            return None
+        self._pesq_sum += float(scores.sum())
+        self._pesq_n += len(scores)
+        return torch.as_tensor((scores - 1) / 3.5, dtype=torch.float32, device=self.device)
+
+    def _discriminator_step(self, clean: torch.Tensor, audio: torch.Tensor):
+        """One discriminator step on detached signals. -> (loss, compressed clean magnitude)."""
+        clean, audio = clean.detach().float(), audio.detach().float()
+        clean_mag, mag_hat = compressed_magnitude(clean), compressed_magnitude(audio)
+        target = self._pesq(clean, audio)
+        ones = torch.ones(clean.size(0), device=self.device)
+        self.optimizer_d.zero_grad()
+        loss_d = F.mse_loss(self.disc(clean_mag, clean_mag).flatten(), ones)
+        if target is not None:
+            loss_d = loss_d + F.mse_loss(self.disc(clean_mag, mag_hat).flatten(), target)
+        loss_d.backward()
+        self.optimizer_d.step()
+        return loss_d.item(), clean_mag
+
+    def warm_discriminator(self, loader) -> None:
+        """The discriminator alone on the outputs of the weights as they are (no generator step)."""
+        left = self.t["disc_warmup_batches"] - self.warm_batches
+        if left <= 0:
+            return
+        self.model.eval()
+        self.disc.train()
+        total = 0.0
+        while left > 0:
+            for noisy, clean in loader:
+                noisy, clean = noisy.to(self.device), clean.to(self.device)
+                keep = {}
+                with torch.no_grad():
+                    self.terms_fn(self.model, noisy, clean, keep)
+                total += self._discriminator_step(keep["clean"], keep["audio"])[0]
+                self.warm_batches += 1
+                left -= 1
+                if left <= 0:
+                    break
+        print(f"discriminator warm-up: {self.warm_batches} batches, mean loss "
+              f"{total / self.t['disc_warmup_batches']:.4f}", flush=True)
+
+    def loss_and_stats(self, noisy, clean):
+        keep = {}
+        terms, aux = self.terms_fn(self.model, noisy, clean, keep)
+        with torch.autocast(device_type=noisy.device.type, enabled=False):
+            loss_d, clean_mag = self._discriminator_step(keep["clean"], keep["audio"])
+            mag_hat = compressed_magnitude(keep["audio"].float())
+            ones = torch.ones(noisy.size(0), device=self.device)
+            metric = F.mse_loss(self.disc(clean_mag, mag_hat).flatten(), ones)
+        weight = self.metric_weight()
+        self.metric_batches += 1
+        stats = {**{k: v.item() for k, v in terms.items()},
+                 **{k: float(v.mean()) for k, v in aux.items()},
+                 "metric": metric.item(), "disc_loss": loss_d, "metric_weight": weight}
+        own = {k: v for k, v in self.weights.items() if k != "metric"}
+        return weighted(terms, own) + weight * metric, stats
+
+    def train_epoch(self, loader) -> dict:
+        self.warm_discriminator(loader)
+        self.disc.train()
+        self._pesq_sum, self._pesq_n = 0.0, 0
+        out = super().train_epoch(loader)
+        out["train_pesq"] = self._pesq_sum / self._pesq_n if self._pesq_n else float("nan")
+        return out
+
+    def state_dict(self) -> dict:
+        return {**super().state_dict(), "discriminator": self.disc.state_dict(),
+                "optimizer_d": self.optimizer_d.state_dict(),
+                "warm_batches": self.warm_batches, "metric_batches": self.metric_batches}
+
+    def load_state_dict(self, state: dict) -> None:
+        super().load_state_dict(state)
+        self.disc.load_state_dict(state["discriminator"])
+        self.optimizer_d.load_state_dict(state["optimizer_d"])
+        self.warm_batches, self.metric_batches = state["warm_batches"], state["metric_batches"]
+
+
 def build_trainer(model, cfg: dict, device, pool=None) -> Trainer:
-    return (MetricGANTrainer if cfg["discriminator"] else Trainer)(model, cfg, device, pool)
+    if not cfg["discriminator"]:
+        return Trainer(model, cfg, device, pool)
+    kind = MetricTermsTrainer if cfg["loss"] in TERM_LOSSES else MetricGANTrainer
+    return kind(model, cfg, device, pool)

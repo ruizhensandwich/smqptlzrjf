@@ -51,7 +51,8 @@ sys.path.insert(0, str(HERE))
 
 from se.checkpoint import read_checkpoint, save_checkpoint  # noqa: E402
 from se.config import complete, load_config  # noqa: E402
-from se.data import PairedSpeech, RemixedSpeech, data_root, load_external_noise, load_external_speech  # noqa: E402
+from se.data import (PairedSpeech, RemixedSpeech, data_root, load_external_noise,  # noqa: E402
+                     load_external_speech, select_wide)
 from se import SAMPLE_RATE  # noqa: E402
 from se.inference import pick_device  # noqa: E402
 from se.metrics import pesq_score  # noqa: E402
@@ -170,9 +171,19 @@ def training_items(d: dict, train_set: PairedSpeech):
             else None
         pool_speech = load_external_speech(d["external_speech"]) \
             if d["external_speech_prob"] > 0 else None
+        def noise_of(name: str):
+            if name == "train":
+                return None
+            if name in ("train_wide", "synth_wide"):
+                return name                             # picked or made inside RemixedSpeech
+            if name.endswith("_wide"):                  # esc50_wide: the pool's wide clips
+                pool = select_wide(load_external_noise(name[:-len("_wide")]))
+                print(f"{name}: {len(pool)} clips", flush=True)
+                return pool
+            return load_external_noise(name)
+
         recipes = [{**r, "speech": None if r["speech"] == "course" else load_external_speech(r["speech"]),
-                    "noise": None if r["noise"] == "train" else load_external_noise(r["noise"])}
-                   for r in d["remix_recipes"]]
+                    "noise": noise_of(r["noise"])} for r in d["remix_recipes"]]
         for r in d["remix_recipes"]:
             print(f"remix recipe: {r['share'] * d['remix_prob']:.1%} of the items = {r['speech']} "
                   f"speech + {r['noise']} noise at {r['snr_db'][0]:g} to {r['snr_db'][1]:g} dB",
@@ -196,6 +207,8 @@ def training_items(d: dict, train_set: PairedSpeech):
         if d["remix_prob"] > 0:
             print(f"remixing: {len(train_items.material)} of {len(train_set)} train pairs usable "
                   f"as noise material ({len(train_items.excluded)} excluded)", flush=True)
+            if train_items.wide:
+                print(f"train_wide: {len(train_items.wide)} of them are wide noises", flush=True)
     return train_items
 
 
@@ -253,7 +266,7 @@ def dry_run(cfg: dict, device, steps: int, files: int, grad_steps: int) -> int:
         print(f"dry run: {steps} steps of the config's batches (batch {t['batch_size']})", flush=True)
     model = start_model(cfg, device)
     trainer = build_trainer(model, cfg, device, None)
-    if trainer.terms_fn is None:
+    if trainer.terms_fn is None or hasattr(trainer, "disc"):
         return dry_timing(trainer, batches, steps, per_epoch, device)
     trainer.plan(per_epoch)
     params = [p for p in model.parameters() if p.requires_grad]
@@ -318,6 +331,8 @@ def dry_timing(trainer, batches, steps: int, per_epoch: int, device) -> int:
     own steps, one batch each, with its losses, seconds and GPU memory. The PESQ of each batch
     is computed in this process here; a run hands it to worker processes."""
     seconds = []
+    if hasattr(trainer, "warm_batches"):            # time the generator steps, not the warm-up
+        trainer.warm_batches = trainer.t["disc_warmup_batches"]
     if device.type == "cuda":
         torch.cuda.reset_peak_memory_stats(device)
     for step in range(1, steps + 1):

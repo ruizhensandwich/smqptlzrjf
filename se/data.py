@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import csv
 import os
+import math
 from copy import copy
 from fractions import Fraction
 from hashlib import sha256
@@ -203,6 +204,80 @@ def remix_problems(stats: dict, target_snr_db: float, limits: dict = REMIX_LIMIT
     return [name for name, bad in checks if bad]
 
 
+# --------------------------------------------------------------------------
+# "wide" noise: the kind the ensemble is weakest on (validation broadband_noise and hf_channel).
+# Measured on the train noises (2026-12-03): broadband_noise has a flat spectrum (flatness 0.58
+# and more); hf_channel is NOT high-frequency noise (0.6 % of its power above 3.5 kHz) but a
+# steady radio-channel noise inside the speech band (97 % of its power in 300-3400 Hz, frame
+# level moving by 0.7 dB). A noise counts as wide if it is flat, or heavy above 3.5 kHz, or
+# steady inside the speech band.
+WIDE_LIMITS = {"min_flatness": 0.3, "min_hf_share": 0.3,
+               "max_steady_db": 1.0, "min_mid_share": 0.5, "min_steady_flatness": 0.05}
+WIDE_NOISE = ("train_wide", "esc50_wide", "synth_wide")     # recipe noise names (se/config.py)
+
+
+def noise_profile(x: np.ndarray, sr: int = SAMPLE_RATE) -> dict:
+    """Long-term spectrum shape and steadiness of a noise recording.
+
+    flatness: geometric over arithmetic mean of the power spectrum, 100-7500 Hz (white = 1,
+    a tone = 0). hf_share: share of the power above 100 Hz that lies above 3.5 kHz. mid_share:
+    the same for 300-3400 Hz. steady_db: standard deviation of the frame level in dB.
+    """
+    x = np.asarray(x, dtype=np.float64)
+    frames = np.lib.stride_tricks.sliding_window_view(x, 512)[::256] * np.hanning(512)
+    power = np.abs(np.fft.rfft(frames, axis=1)) ** 2 + 1e-20
+    f = np.fft.rfftfreq(512, 1 / sr)
+    mean, band, audible = power.mean(0), (f >= 100) & (f <= 7500), f >= 100
+    return {"flatness": float(np.exp(np.mean(np.log(mean[band]))) / np.mean(mean[band])),
+            "hf_share": float(mean[f >= 3500].sum() / mean[audible].sum()),
+            "mid_share": float(mean[(f >= 300) & (f <= 3400)].sum() / mean[audible].sum()),
+            "steady_db": float(np.std(10 * np.log10(power[:, audible].sum(1))))}
+
+
+def is_wide(profile: dict, limits: dict = WIDE_LIMITS) -> bool:
+    return (profile["flatness"] >= limits["min_flatness"]
+            or profile["hf_share"] >= limits["min_hf_share"]
+            or (profile["steady_db"] <= limits["max_steady_db"]
+                and profile["mid_share"] >= limits["min_mid_share"]
+                and profile["flatness"] >= limits["min_steady_flatness"]))
+
+
+def select_wide(pool: torch.Tensor) -> torch.Tensor:
+    """The clips of a [clips, samples] noise pool that count as wide (see WIDE_LIMITS)."""
+    keep = [i for i, clip in enumerate(pool.numpy()) if is_wide(noise_profile(clip))]
+    if not keep:
+        raise ValueError("no clip of the pool is a wide noise")
+    return pool[keep]
+
+
+def synth_wide_noise(n: int, sr: int = SAMPLE_RATE) -> torch.Tensor:
+    """n samples of steady synthetic noise with unit power, drawn from torch's global generator.
+
+    One of three shapes: a spectral tilt of -6 to +6 dB per octave around 1 kHz (pink-like to
+    blue-like), a high band (full level above a cutoff of 2-5 kHz, 10-25 dB less below), or a
+    channel (a pass band from 150-600 Hz to 2.5-4 kHz, 25-40 dB less outside, like the
+    radio-channel noise). Edges are one octave wide, so nothing rings.
+    """
+    spectrum = torch.fft.rfft(torch.randn(n, dtype=torch.float64))
+    f = torch.fft.rfftfreq(n, 1 / sr).double().clamp_min(20.0)
+    octave = torch.log2(f)
+    u = lambda low, high: low + (high - low) * float(torch.rand(()))       # noqa: E731
+
+    def step(cutoff_hz: float) -> torch.Tensor:                 # 0 below, 1 above, one octave wide
+        return (octave - math.log2(cutoff_hz) + 0.5).clamp(0, 1)
+
+    kind = int(torch.randint(0, 3, (1,)))
+    if kind == 0:
+        gain_db = u(-6.0, 6.0) * (octave - math.log2(1000.0))
+    elif kind == 1:
+        gain_db = -u(10.0, 25.0) * (1 - step(u(2000.0, 5000.0)))
+    else:
+        inside = step(u(150.0, 600.0)) * (1 - step(u(2500.0, 4000.0)))
+        gain_db = -u(25.0, 40.0) * (1 - inside)
+    x = torch.fft.irfft(spectrum * 10 ** (gain_db / 20), n=n)
+    return (x / x.pow(2).mean().sqrt()).float()
+
+
 class RemixedSpeech(Dataset):
     """Train pairs as random segments, a share of them remixed in memory.
 
@@ -241,6 +316,8 @@ class RemixedSpeech(Dataset):
     like external_speech), its noise (None = another train pair's, or a [clips, samples] tensor
     used like external_noise) and its SNR range. So speech and noise are chosen together, e.g.
     "course speech + babble at 5-15 dB" next to "course speech + ESC-50 at -5-20 dB".
+    A recipe's noise may also be "train_wide" (another train pair's noise, only those that are
+    wide: is_wide) or "synth_wide" (steady synthetic noise made for the item, synth_wide_noise).
 
     Nothing is written to disk; the draws come from torch's global generator,
     so train.py's seed reproduces them. Only train data is used: the noise
@@ -303,6 +380,11 @@ class RemixedSpeech(Dataset):
                     self.material.append(i)
             if not self.material:
                 raise ValueError("no train pair is usable as remixing material")
+            self.wide = []
+            if any(r["noise"] == "train_wide" for r in self.recipes):
+                self.wide = [i for i in self.material if is_wide(noise_profile(w[i, 0] - w[i, 1]))]
+                if not self.wide:
+                    raise ValueError("no usable train pair has a wide noise")
         clean = base.waveforms[:, 1].double()
         noise = base.waveforms[:, 0].double() - clean
         self.clean_power = clean.pow(2).mean(-1)
@@ -320,15 +402,17 @@ class RemixedSpeech(Dataset):
                     or r["snr_db"][0] > r["snr_db"][1]:
                 raise ValueError("a recipe is {share > 0, speech, noise, snr_db [low, high]}")
             speech, noise = r["speech"], r["noise"]
+            if isinstance(noise, str) and noise not in ("train_wide", "synth_wide"):
+                raise ValueError("a recipe's noise is None, a pool, 'train_wide' or 'synth_wide'")
             for pool in (speech, noise):
-                if pool is not None and (pool.dim() != 2 or pool.shape[-1] < n
+                if pool is not None and not isinstance(pool, str) and (pool.dim() != 2 or pool.shape[-1] < n
                                          or float(pool.double().pow(2).mean(-1).min()) <= 0):
                     raise ValueError("a recipe's pool is [clips, samples] with clips at least as "
                                      "long as the train files and none silent")
             if speech is not None:
                 speech = speech[:, :n]
                 speech = (speech, speech.double().pow(2).mean(-1), speech.abs().amax(-1).tolist())
-            if noise is not None:
+            if noise is not None and not isinstance(noise, str):
                 noise = (noise, noise.double().pow(2).mean(-1))
             out.append({"share": float(r["share"]), "speech": speech, "noise": noise,
                         "snr_db": tuple(r["snr_db"])})
@@ -394,11 +478,15 @@ class RemixedSpeech(Dataset):
         else:
             outside = (self.external, self.external_power) \
                 if self.external is not None and float(torch.rand(())) < self.external_prob else None
-        if outside is not None:
+        if outside == "synth_wide":
+            noise = synth_wide_noise(self.base.waveforms.shape[-1])
+            noise_power = noise.double().pow(2).mean()
+        elif outside is not None and outside != "train_wide":
             j = self._randint(len(outside[0]))
             noise, noise_power = outside[0][j], outside[1][j]
         else:
-            j = self.material[self._randint(len(self.material))]
+            source = self.wide if outside == "train_wide" else self.material
+            j = source[self._randint(len(source))]
             noise = self.base.waveforms[j, 0] - self.base.waveforms[j, 1]
             noise_power = self.noise_power[j]
         if self.segment == noise.shape[-1]:           # whole file: shift the noise in time instead

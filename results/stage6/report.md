@@ -168,3 +168,7 @@ float 채점: 공개 가중치 3.818, 7 epoch raw 3.386, 7 epoch EMA 2.802.
 
 raw 선택 점수는 28 epoch 3.050이 최고이고 그 뒤 10 epoch 동안 2.994~3.045에서 흔들리다 조기 종료됐다(수렴). EMA 선택 점수는 28 epoch 3.035 → 38 epoch 3.046으로 마지막까지 올랐지만 속도는 epoch당 +0.002(20~28 epoch)에서 +0.001로 줄던 중이었다. 종료 시점 학습률은 약 6.8e-5.
 babble 없이 5e-5로 더 돌렸다면 EMA 선택 점수가 10 epoch에 +0.005~+0.01쯤 올랐을 것으로 본다(추세로 본 추정, 직접 재지 않음).
+
+### 앙상블 M 자리 판정 (2026-12-03, `results/stage7/mslot.md`)
+
+babble 후보(4 epoch raw, 8 epoch EMA, 실험 8 EMA와 4 epoch raw의 0.5 보간)를 L(보간 0.85) 0.5 + F 0.2 + M 0.3에 넣으면 babble 묶음 +0.045 / +0.044 / +0.031(95 % 구간 0 위), **reverb −0.023 / −0.015 / −0.011(구간 전체가 0 아래)**, 나머지 ±0.005 이내. 채택 기준(validation·tau·taulow·reverb 무손해 + babble 이득)에 걸려 셋 다 탈락, **M은 실험 8 EMA로 확정**. 비율·대역 탐색과 제출 경로 일치 검증은 `results/stage7/ratio.md`와 CLAUDE.md.

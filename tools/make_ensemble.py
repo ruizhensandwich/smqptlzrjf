@@ -39,7 +39,7 @@ def member_of(model, i: int):
 
 
 def combine(paths: list[Path], weights: list[float], member_args: list[dict] | None = None,
-            combine: str = "wave", phase_member: int = 0, pcs: float = 0.0):
+            combine: str = "wave", phase_member: int = 0, pcs: float = 0.0, band_weights=None):
     """(ensemble model with the members' weights loaded, model_args, meta)."""
     if len(paths) != len(weights):
         raise ValueError("one weight per member")
@@ -52,6 +52,8 @@ def combine(paths: list[Path], weights: list[float], member_args: list[dict] | N
     model_args = {"members": members}
     if combine != "wave":
         model_args.update({"combine": combine, "phase_member": phase_member, "pcs": pcs})
+    if band_weights is not None:
+        model_args["band_weights"] = [[float(v) for v in row] for row in band_weights]
     model = build_model("ensemble", model_args)
     for member, c in zip(model.members, ckpts):
         member.load_state_dict(c["state_dict"])
@@ -69,7 +71,9 @@ def combine(paths: list[Path], weights: list[float], member_args: list[dict] | N
         fact["parameters"] = fact["parameters"] or count_parameters(member_of(model, len(facts)))
         facts.append(fact)
     how = "" if combine == "wave" else (f" [STFT magnitude mean, phase of member {phase_member + 1}"
-                                        + (f", PCS strength {pcs:g}" if pcs else "") + "]")
+                                        + (f", PCS strength {pcs:g}" if pcs else "")
+                                        + (f", band weights low/mid/high {model_args['band_weights']}"
+                                           if band_weights is not None else "") + "]")
     for f, extra in zip(facts, member_args):
         if extra:
             f["model_args_added"] = extra
@@ -88,7 +92,17 @@ def main(argv=None) -> int:
     ap.add_argument("--combine", choices=["wave", "mag"], default="wave")
     ap.add_argument("--phase-member", type=int, default=0, help="0-based index of the member whose phase is used")
     ap.add_argument("--pcs", type=float, default=0.0)
+    ap.add_argument("--band-weights", type=float, nargs="+", default=None,
+                    help="with --combine mag: the members' weights in the low band, then the mid "
+                         "band, then the high band (3 x members numbers, se/bands.py); they "
+                         "replace --weights in the magnitude mean")
     args = ap.parse_args(argv)
+    bands = None
+    if args.band_weights is not None:
+        k = len(args.members)
+        if len(args.band_weights) != 3 * k:
+            ap.error(f"--band-weights needs 3 x {k} numbers")
+        bands = [args.band_weights[i * k:(i + 1) * k] for i in range(3)]
     extra = [{} for _ in args.members]
     for item in args.member_set:
         index, pair = item.split(":", 1)
@@ -99,7 +113,7 @@ def main(argv=None) -> int:
             pass
         extra[int(index)][key] = value
     model, model_args, meta = combine(args.members, args.weights, extra, args.combine,
-                                      args.phase_member, args.pcs)
+                                      args.phase_member, args.pcs, bands)
     save_checkpoint(args.out, model, "ensemble", model_args, meta)
     mb = args.out.stat().st_size / 2 ** 20
     print(f"{args.out.as_posix()}: {meta['source']}, {meta['parameters']:,} params, {mb:.2f} MB")

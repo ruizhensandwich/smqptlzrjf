@@ -231,6 +231,10 @@ def render_ensemble(r: dict, w: dict, v: dict) -> str:
                f"{args.get('phase_member', 0) + 1}의 것을 씁니다")
     else:
         how = "출력 파형을 고정 비율로 평균합니다"
+    if args.get("band_weights"):
+        how += (". 평균 비율은 주파수 3대역(0~300 / 300~3400 / 3400~8000 Hz, 경계는 부드럽게 겹침)마다 "
+                f"따로 씁니다(멤버 순서대로 저역 {args['band_weights'][0]}, 중역 {args['band_weights'][1]}, "
+                f"고역 {args['band_weights'][2]})")
     if args.get("pcs"):
         how += f". 그 뒤 후처리 PCS(Perceptual Contrast Stretching)를 강도 {args['pcs']:g}로 적용합니다"
     cmd = ("python tools/make_ensemble.py --members " + " ".join(m["file"] for m in members)
@@ -240,6 +244,8 @@ def render_ensemble(r: dict, w: dict, v: dict) -> str:
            + (f" --combine {args['combine']}" if args.get("combine") else "")
            + (f" --phase-member {args.get('phase_member', 0)}" if args.get("combine") == "mag" else "")
            + (f" --pcs {args['pcs']:g}" if args.get("pcs") else "")
+           + (" --band-weights " + " ".join(f"{v:g}" for row in args["band_weights"] for v in row)
+              if args.get("band_weights") else "")
            + " --out weights/submission.pt")
     rows = [
         ("제출 회차", f"{r['round']}회차 (`{r['tag']}`)"),

@@ -75,12 +75,17 @@ class Ensemble(nn.Module):
     mean does not. `pcs` > 0 then applies Perceptual Contrast Stretching of that strength to
     the averaged magnitude before the inverse STFT (se/pcs.py). An input too short for the
     STFT falls back to the waveform mean.
+
+    band_weights (with combine "mag"): [[low], [mid], [high]], one weight per member in each of
+    the three bands of se/bands.py (0-300, 300-3400, 3400-8000 Hz, smooth crossovers). They
+    replace the members' single weights in the magnitude mean: every STFT bin gets the members'
+    weights of its band (a blend of two bands inside a crossover).
     """
 
     N_FFT, HOP = 400, 100
 
     def __init__(self, members: list[dict], combine: str = "wave", phase_member: int = 0,
-                 pcs: float = 0.0):
+                 pcs: float = 0.0, band_weights=None):
         super().__init__()
         if combine not in ("wave", "mag") or not 0 <= int(phase_member) < len(members) or pcs < 0:
             raise ValueError("combine is 'wave' or 'mag', phase_member a member index, pcs >= 0")
@@ -95,6 +100,15 @@ class Ensemble(nn.Module):
                                      for m in members)
         total = sum(float(m["weight"]) for m in members)
         self.weights = [float(m["weight"]) / total for m in members]
+        self.band_weights = None
+        if band_weights is not None:
+            from se.bands import bin_weights
+            if combine != "mag" or any(len(row) != len(members) for row in band_weights):
+                raise ValueError("band_weights needs combine='mag' and one weight per member "
+                                 "in each band")
+            self.band_weights = [[float(v) for v in row] for row in band_weights]
+            self.register_buffer("bin_weights", bin_weights(self.band_weights,
+                                                            self.N_FFT // 2 + 1), persistent=False)
 
     def enhance(self, noisy: torch.Tensor) -> torch.Tensor:
         outs = [member.enhance(noisy) for member in self.members]
@@ -104,7 +118,10 @@ class Ensemble(nn.Module):
         window = torch.hann_window(self.N_FFT, dtype=torch.float64, device=noisy.device)
         spec = [torch.stft(y.double(), self.N_FFT, self.HOP, window=window, return_complex=True)
                 for y in outs]
-        mag = sum(w * s.abs() for w, s in zip(self.weights, spec))
+        if self.band_weights is None:
+            mag = sum(w * s.abs() for w, s in zip(self.weights, spec))
+        else:
+            mag = sum(w[:, None] * s.abs() for w, s in zip(self.bin_weights, spec))
         phase = torch.angle(spec[self.phase_member])
         y = torch.istft(torch.polar(mag, phase), self.N_FFT, self.HOP, window=window,
                         length=noisy.shape[-1])

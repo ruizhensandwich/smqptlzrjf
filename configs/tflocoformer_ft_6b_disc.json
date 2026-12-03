@@ -1,0 +1,74 @@
+{
+  "model": "tflocoformer",
+  "model_args": {},
+  "loss": "tflocoformer",
+  "init_weights": "weights/candidates/tfloco_6a_ema.pt",
+  "data": {
+    "segment_seconds": 2.0,
+    "remix_prob": 0.5,
+    "remix_snr_db": [
+      -5.0,
+      20.0
+    ],
+    "gain_db": [
+      0.0,
+      0.0
+    ],
+    "external_noise": "esc50",
+    "external_noise_prob": 0.5,
+    "reverb_prob": 0.2,
+    "reverb_rt60": [
+      0.2,
+      0.6
+    ]
+  },
+  "train": {
+    "seed": 1234,
+    "batch_size": 2,
+    "val_batch_size": 4,
+    "accum_steps": 2,
+    "optimizer": "adamw",
+    "lr": 2e-05,
+    "min_lr": 2e-06,
+    "adam_betas": [
+      0.9,
+      0.999
+    ],
+    "weight_decay": 0.01,
+    "scheduler": "cosine",
+    "warmup_steps": 100,
+    "grad_clip": 5.0,
+    "freeze": [],
+    "grad_checkpoint": false,
+    "max_epochs": 12,
+    "min_epochs": 5,
+    "patience": 5,
+    "min_delta": 0.003,
+    "select_by": [
+      "newnoise",
+      "hard:newlow"
+    ],
+    "watch": [
+      "tau",
+      "taulow",
+      "hard:babble",
+      "hard:reverb"
+    ],
+    "expect_epoch0": {
+      "validation": 3.413,
+      "newnoise": 3.582
+    },
+    "expect_tolerance": 0.01,
+    "ema_decay": 0.999,
+    "save_every_epoch": true,
+    "disc_warmup_batches": 324,
+    "metric_ramp_batches": 648,
+    "disc_lr": 5e-05
+  },
+  "note": "Stage 6-B, split into two experiments (user decision 2026-12-03) so that each changes one thing against 6-A. Both continue from the averaged weights of 6-A (epoch 7) with the same schedule: learning rate 2e-5 (6-A: 5e-5), cosine over 12 epochs, early stop after 5 stale epochs, raw and averaged weights of every epoch kept, reverberation 20 % of all items as in 6-A. No TAU, no ESC-50 fold 5. THIS ONE: the metric discriminator only. Data exactly as 6-A (as recorded 50 %, train noise 25 %, ESC-50 folds 1-4 25 %). Discriminator: the one published with SEMamba as the start, generator term 0.05, 324 discriminator-only batches before the first generator step, then a linear rise of the term over 648 batches (one epoch), discriminator learning rate 5e-5.",
+  "discriminator": "metric",
+  "init_discriminator": "weights/pretrained/metric_discriminator_semamba.pt",
+  "loss_weights": {
+    "metric": 0.05
+  }
+}

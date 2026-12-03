@@ -195,26 +195,38 @@ def test_which_trainer_and_which_settings_go_together(tmp_path):
 
 # -- the experiment ------------------------------------------------------------------------------
 
-def test_experiment_6b_is_6a_plus_the_discriminator_and_wide_noise():
-    cfg = load_config(ROOT / "configs" / "tflocoformer_ft_6b.json")
+def test_experiment_6b_is_two_runs_that_each_change_one_thing_against_6a():
     ref = load_config(ROOT / "configs" / "tflocoformer_ft_6a.json")
-    d, t = cfg["data"], cfg["train"]
-    assert cfg["init_weights"] == "weights/candidates/tfloco_6a_ema.pt"
-    assert (cfg["model"], cfg["model_args"], cfg["loss"]) == (ref["model"], ref["model_args"], ref["loss"])
-    assert cfg["discriminator"] == "metric" and cfg["init_discriminator"].endswith("metric_discriminator_semamba.pt")
-    assert cfg["loss_weights"] == {"metric": 0.05}
-    assert t["disc_warmup_batches"] > 0 and t["metric_ramp_batches"] > 0
-    assert t["save_every_epoch"] and t["ema_decay"] == ref["train"]["ema_decay"]
-    for key in ("segment_seconds", "gain_db", "reverb_prob", "reverb_rt60"):    # reverberation kept
-        assert d[key] == ref["data"][key]
-    for key in ("batch_size", "accum_steps", "grad_clip", "scheduler", "select_by", "seed"):
-        assert t[key] == ref["train"][key]
+    disc = load_config(ROOT / "configs" / "tflocoformer_ft_6b_disc.json")
+    wide = load_config(ROOT / "configs" / "tflocoformer_ft_6b_wide.json")
+    assert not (ROOT / "configs" / "tflocoformer_ft_6b.json").exists()
+    staged = ("disc_warmup_batches", "metric_ramp_batches", "disc_lr")
+    for cfg in (disc, wide):
+        t = cfg["train"]
+        assert cfg["init_weights"] == "weights/candidates/tfloco_6a_ema.pt"
+        assert (cfg["model"], cfg["model_args"], cfg["loss"]) == (ref["model"], ref["model_args"], ref["loss"])
+        for key in ("segment_seconds", "gain_db", "reverb_prob", "reverb_rt60"):    # reverberation kept
+            assert cfg["data"][key] == ref["data"][key]
+        for key in ("batch_size", "accum_steps", "grad_clip", "scheduler", "select_by", "seed", "ema_decay"):
+            assert t[key] == ref["train"][key]
+        assert t["save_every_epoch"] and t["lr"] < ref["train"]["lr"] and t["max_epochs"] <= 15
+        assert set(t["watch"]) >= {"tau", "taulow", "hard:reverb"}
+        text = json.dumps(cfg["data"]) + json.dumps(t["select_by"]) + cfg["init_weights"]
+        assert "tau" not in text and "babble" not in text and "zeroth" not in text
+    # the two runs share everything but their one change
+    assert {k: v for k, v in disc["train"].items() if k not in staged} \
+        == {k: v for k, v in wide["train"].items() if k not in staged}
+    # disc: the data of 6-A, plus the discriminator with its warm-up and ramp
+    assert disc["data"] == ref["data"]
+    assert disc["discriminator"] == "metric" and disc["loss_weights"] == {"metric": 0.05}
+    assert disc["init_discriminator"].endswith("metric_discriminator_semamba.pt")
+    assert disc["train"]["disc_warmup_batches"] > 0 and disc["train"]["metric_ramp_batches"] > 0
+    # wide: the loss of 6-A without a discriminator, plus 30 % wide noise
+    assert not wide["discriminator"] and not wide["loss_weights"] and not wide["init_discriminator"]
+    assert all(not wide["train"][k] for k in staged)
+    d = wide["data"]
     share = {r["noise"]: r["share"] * d["remix_prob"] for r in d["remix_recipes"]}
-    wide = sum(v for k, v in share.items() if k.endswith("_wide"))
     assert set(share) == {"train", "esc50", "train_wide", "esc50_wide", "synth_wide"}
-    assert abs(wide - 0.30) < 1e-9 and abs(share["train"] - share["esc50"]) < 1e-9
+    assert abs(sum(v for k, v in share.items() if k.endswith("_wide")) - 0.30) < 1e-9
+    assert abs(share["train"] - share["esc50"]) < 1e-9
     assert all(r["speech"] == "course" for r in d["remix_recipes"])
-    text = json.dumps(cfg["data"]) + json.dumps(t["select_by"]) + cfg["init_weights"]
-    assert "tau" not in text and "babble" not in text and "zeroth" not in text
-    assert set(t["watch"]) >= {"tau", "taulow", "hard:reverb"}
-    assert t["lr"] < ref["train"]["lr"] and t["max_epochs"] <= 15

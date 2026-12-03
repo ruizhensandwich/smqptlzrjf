@@ -101,15 +101,7 @@
     },
     "expect_tolerance": 0.01,
     "ema_decay": 0.999,
-    "save_every_epoch": true,
-    "disc_warmup_batches": 324,
-    "metric_ramp_batches": 648,
-    "disc_lr": 5e-05
+    "save_every_epoch": true
   },
-  "note": "Stage 6, experiment B. TF-Locoformer continued from 6-A's averaged weights (epoch 7). Two changes against 6-A, asked for together (user decision 2026-12-03): (1) the PESQ-predicting metric discriminator (start: SEMamba's published one, generator term 0.05), kept from disturbing the start weights by 324 discriminator-only batches before the generator's first step and a linear rise of the term over the next 648 batches (one epoch); (2) more wide noise: of all items 12 % are remixed with the train noises that are flat, high-band or steady inside the speech band (se/data.py WIDE_LIMITS), 9 % with such ESC-50 fold 1-4 clips and 9 % with steady synthetic noise (tilted, high-band or channel-shaped), all at -5 to 15 dB; as recorded 40 %, train noise 15 %, ESC-50 15 %. Reverberation stays at 20 % of all items. Learning rate 2e-5 (6-A: 5e-5), cosine over 12 epochs, every epoch's raw and averaged weights kept for the comparison in the ensemble and for interpolation. No TAU, no ESC-50 fold 5.",
-  "discriminator": "metric",
-  "init_discriminator": "weights/pretrained/metric_discriminator_semamba.pt",
-  "loss_weights": {
-    "metric": 0.05
-  }
+  "note": "Stage 6-B, split into two experiments (user decision 2026-12-03) so that each changes one thing against 6-A. Both continue from the averaged weights of 6-A (epoch 7) with the same schedule: learning rate 2e-5 (6-A: 5e-5), cosine over 12 epochs, early stop after 5 stale epochs, raw and averaged weights of every epoch kept, reverberation 20 % of all items as in 6-A. No TAU, no ESC-50 fold 5. THIS ONE: wide noise only, no discriminator (loss exactly as 6-A). Of all items 12 % are remixed with the train noises that are flat, high-band or steady inside the speech band (se/data.py WIDE_LIMITS; 348 files, all 73 broadband_noise and all 37 hf_channel among them), 9 % with such ESC-50 fold 1-4 clips (452) and 9 % with steady synthetic noise (tilted, high-band or channel-shaped), all at -5 to 15 dB; as recorded 40 %, train noise 15 %, ESC-50 15 %."
 }

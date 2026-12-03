@@ -150,7 +150,13 @@ def _semamba(**model_args) -> nn.Module:
     return SEMambaDenoiser(**model_args)
 
 
+def _bsrnn(**model_args):
+    from se.arch.bsrnn import BSRNNDenoiser
+    return BSRNNDenoiser(**model_args)
+
+
 MODELS: dict[str, type[nn.Module]] = {
+    "bsrnn": _bsrnn,            # se/arch/bsrnn.py (BSRNN as in ESPnet, Apache-2.0)
     "mask_cnn": MaskCNN,
     "mpsenet": MPSENet,          # se/arch/mpsenet.py (MP-SENet, MIT License)
     "xlstm_senet": _xlstm_senet,  # se/arch/xlstm_senet/ (xLSTM-SENet, MIT License)

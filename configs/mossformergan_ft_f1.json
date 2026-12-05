@@ -1,0 +1,66 @@
+{
+  "model": "mossformer_gan_se",
+  "model_args": {},
+  "loss": "tflocoformer",
+  "init_weights": "weights/pretrained/mossformergan_se16k.pt",
+  "data": {
+    "segment_seconds": 2.0,
+    "remix_prob": 0.5,
+    "remix_snr_db": [
+      -5.0,
+      20.0
+    ],
+    "gain_db": [
+      0.0,
+      0.0
+    ],
+    "external_noise": "esc50",
+    "external_noise_prob": 0.5,
+    "reverb_prob": 0.3,
+    "reverb_rt60": [
+      0.2,
+      0.6
+    ]
+  },
+  "train": {
+    "seed": 1234,
+    "batch_size": 1,
+    "val_batch_size": 4,
+    "accum_steps": 4,
+    "optimizer": "adamw",
+    "lr": 5e-05,
+    "min_lr": 5e-06,
+    "adam_betas": [
+      0.9,
+      0.999
+    ],
+    "weight_decay": 0.01,
+    "scheduler": "cosine",
+    "warmup_steps": 200,
+    "grad_clip": 5.0,
+    "freeze": [],
+    "grad_checkpoint": false,
+    "max_epochs": 20,
+    "min_epochs": 8,
+    "patience": 8,
+    "min_delta": 0.003,
+    "select_by": [
+      "newnoise",
+      "hard:newlow"
+    ],
+    "watch": [
+      "tau",
+      "taulow",
+      "hard:babble",
+      "hard:reverb"
+    ],
+    "expect_epoch0": {
+      "validation": 3.135,
+      "newnoise": 3.273
+    },
+    "expect_tolerance": 0.01,
+    "ema_decay": 0.999,
+    "save_every_epoch": true
+  },
+  "note": "Stage 8, experiment F1. MossFormerGAN_SE_16K (ClearerVoice's published weights, the only ensemble member still as published) fine-tuned for the first time: every weight trains, through train_forward (se/arch/mossformer_gan_se). Data as for the MP-SENet member (stage 5 experiment 8): half the items as recorded, a quarter remixed with course noise, a quarter with ESC-50 folds 1-4, SNR -5 to 20 dB, reverberation on 30 % of the items (se/rir.py, RT60 0.2-0.6 s, dry target). Loss as in stage 6-A (compressed magnitude 0.9, phase 0.3, compressed complex 0.2, waveform L1 0.2 on alpha * output); this model's output is at the input's level, so alpha stays near 0 dB. No discriminator (the source's is not published; stage 5 experiment 4 and stage 6-B found little from one). AdamW 5e-5, 200 warmup steps, cosine over 20 epochs to 5e-6, gradient norm clipped at 5, EMA 0.999. Selection by newnoise + hard:newlow; tau, taulow, hard:babble and hard:reverb are recorded only. Question: does the reverb subset of the ensemble move when its F member (reverb 1.79 alone) learns reverberation, without losing the other sets. Adoption is judged in the ensemble's F slot. Batch 1 x accum 4: one 2 s item takes 11.1 GB on the RTX 4090 and two do not fit in 24 GB (dry run of 2026-12-03, 0.9 s per item)."
+}

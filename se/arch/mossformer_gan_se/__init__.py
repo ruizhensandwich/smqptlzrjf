@@ -68,6 +68,32 @@ class MossFormerGANSE16K(nn.Module):
                         onesided=True)
         return y[:, :n] / scale[:, None]
 
+    def train_forward(self, noisy: torch.Tensor) -> torch.Tensor:
+        """The differentiable pass for a batch of segments [B, T] of at most 10 s (added
+        2026-12-03 for fine-tuning; the source's training code is not here). The same steps as
+        `_run` with each item scaled to unit RMS. One difference, for the gradient only: the
+        output's magnitude is expanded as out * (|out|^2 + 1e-12)^((1/compress - 1) / 2), which
+        is polar(|out|^(1/compress), angle(out)) without the angle's undefined gradient at 0
+        (output difference below 1e-5 of the signal's RMS, tests/test_mossformer_train.py)."""
+        n = noisy.shape[-1]
+        if n > self.window:
+            raise ValueError("train_forward takes segments of at most 10 s")
+        with torch.autocast(device_type=noisy.device.type, enabled=False):
+            x = noisy.float()
+            scale = 1 / x.pow(2).mean(-1, keepdim=True).sqrt().clamp_min(SILENCE_RMS)
+            pad = int(math.ceil(n / self.hop)) * self.hop - n
+            x = torch.cat([x, x[:, :pad]], dim=-1) * scale
+            spec = self._spec(x)
+            mag, phase = spec.abs() ** self.compress, spec.angle()
+            inp = torch.stack([mag * torch.cos(phase), mag * torch.sin(phase)], 1)
+            real, imag = self.net(inp.permute(0, 1, 3, 2))
+            real, imag = real.permute(0, 1, 3, 2).squeeze(1), imag.permute(0, 1, 3, 2).squeeze(1)
+            grow = (real ** 2 + imag ** 2 + 1e-12) ** ((1.0 / self.compress - 1) / 2)
+            win = torch.hamming_window(self.win_len, periodic=True, device=x.device)
+            y = torch.istft(torch.complex(real * grow, imag * grow), self.fft_len, self.hop,
+                            self.win_len, window=win, center=True, onesided=True)
+            return y[:, :n] / scale
+
     def _enhance_one(self, x: torch.Tensor) -> torch.Tensor:
         """[1, T] -> [1, T]."""
         n = x.shape[-1]

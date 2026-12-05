@@ -151,11 +151,44 @@ def tflocoformer(model, noisy: torch.Tensor, clean: torch.Tensor) -> torch.Tenso
     return weighted(tflocoformer_terms(model, noisy, clean)[0], TFLOCO_WEIGHTS)
 
 
+# --------------------------------------------------------------------------
+# The same loss with one more term, "tpesq": a differentiable approximation of wide-band PESQ
+# (se/pesq_loss.py, from torch-pesq) between the clean speech and alpha * output. It is the
+# amount by which raw PESQ falls below 4.5, about 1.3 at PESQ 3.5 and 2.1 at PESQ 2.5. PESQ
+# aligns the level of its two inputs itself, so this term cannot hold the output level either.
+TFLOCO_PESQ_WEIGHTS = {**TFLOCO_WEIGHTS, "tpesq": 0.05}
+_PESQ_LOSS = {}
+
+
+def pesq_term(clean: torch.Tensor, audio: torch.Tensor) -> torch.Tensor:
+    key = str(audio.device)
+    if key not in _PESQ_LOSS:
+        from se.pesq_loss import PesqLoss
+        with torch.inference_mode(False):       # see PesqLoss.__init__
+            _PESQ_LOSS[key] = PesqLoss().to(audio.device)
+    return _PESQ_LOSS[key](clean, audio).mean()
+
+
+def tflocoformer_pesq_terms(model, noisy: torch.Tensor, clean: torch.Tensor,
+                            keep: dict | None = None):
+    keep = {} if keep is None else keep
+    terms, aux = tflocoformer_terms(model, noisy, clean, keep)
+    with torch.autocast(device_type=noisy.device.type, enabled=False):
+        terms["tpesq"] = pesq_term(keep["clean"], keep["audio"])
+    return terms, aux
+
+
+def tflocoformer_pesq(model, noisy: torch.Tensor, clean: torch.Tensor) -> torch.Tensor:
+    return weighted(tflocoformer_pesq_terms(model, noisy, clean)[0], TFLOCO_PESQ_WEIGHTS)
+
+
 LOSSES = {
     "log_mag_l1": log_mag_l1,
     "mpsenet": mpsenet,
     "tflocoformer": tflocoformer,
+    "tflocoformer_pesq": tflocoformer_pesq,
 }
 
 # losses whose terms the plain trainer logs one by one: name -> (terms function, default weights)
-TERM_LOSSES = {"tflocoformer": (tflocoformer_terms, TFLOCO_WEIGHTS)}
+TERM_LOSSES = {"tflocoformer": (tflocoformer_terms, TFLOCO_WEIGHTS),
+               "tflocoformer_pesq": (tflocoformer_pesq_terms, TFLOCO_PESQ_WEIGHTS)}

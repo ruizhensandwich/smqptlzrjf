@@ -1,0 +1,67 @@
+{
+  "model": "tflocoformer",
+  "model_args": {},
+  "loss": "tflocoformer",
+  "init_weights": "weights/candidates/tflocoformer_v8.pt",
+  "data": {
+    "segment_seconds": 3.0,
+    "remix_prob": 0.5,
+    "remix_snr_db": [
+      -5.0,
+      20.0
+    ],
+    "gain_db": [
+      0.0,
+      0.0
+    ],
+    "external_noise": "esc50",
+    "external_noise_prob": 0.5,
+    "reverb_prob": 0.2,
+    "reverb_rt60": [
+      0.2,
+      0.6
+    ]
+  },
+  "train": {
+    "seed": 1234,
+    "batch_size": 2,
+    "val_batch_size": 4,
+    "accum_steps": 2,
+    "optimizer": "adamw",
+    "lr": 5e-05,
+    "min_lr": 5e-06,
+    "adam_betas": [
+      0.9,
+      0.999
+    ],
+    "weight_decay": 0.01,
+    "scheduler": "cosine",
+    "warmup_steps": 200,
+    "grad_clip": 5.0,
+    "freeze": [],
+    "grad_checkpoint": true,
+    "max_epochs": 30,
+    "min_epochs": 8,
+    "patience": 8,
+    "min_delta": 0.01,
+    "select_by": [
+      "newnoise",
+      "hard:newlow"
+    ],
+    "watch": [
+      "tau",
+      "taulow",
+      "hard:babble",
+      "hard:reverb"
+    ],
+    "expect_epoch0": {
+      "validation": 3.297,
+      "newnoise": 3.424
+    },
+    "expect_tolerance": 0.005,
+    "ema_decay": 0.999,
+    "save_every_epoch": false,
+    "save_epochs": []
+  },
+  "note": "Stage 11, whole-file training. Stage 6-A (configs/tflocoformer_ft_6a.json, same seed 1234) with data.segment_seconds 2.0 -> 3.0, the full length of every train file, and nothing else that changes the training rule: same published starting weights, data mix, loss, batch 2 x accumulation 2, schedule, selection and early stop. train.grad_checkpoint may be switched on only to fit the memory (same gradients, slower). taulow and hard:reverb are added to the recorded-only sets. Purpose: stage 6-A learned on 2 s segments and is scored on 3 s files; whole files give the length seen at test time and a longer view of the noise, aimed at the low SNR sets (taulow, hard:lowsnr, hard:newlow) without a loss at high SNR. Compared in the L slot against 6-A and the two seed runs of stage 10 (spread below 0.01 outside reverb and babble). Started through tools/guard_run.py."
+}

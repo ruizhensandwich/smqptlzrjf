@@ -91,7 +91,7 @@ DATA_DEFAULTS = {
     "external_speech_prob": 0.0,     # share of remixed items whose speech comes from that pool
     # Non-empty: the remixed items follow these recipes instead of external_noise_prob /
     # external_speech_prob / remix_snr_db. Each is {"share": 0.3, "speech": "course" | "zeroth",
-    # "noise": "train" | "esc50" | "babble_zeroth" | "train_wide" | "esc50_wide" | "synth_wide",
+    # "noise": "train" | "esc50" | "wham" | "human" | "babble_zeroth" | "train_wide" | "esc50_wide" | "synth_wide",
     # "snr_db": [low, high]}; shares add up to 1, "course" = the item's own clean file, "train" =
     # the noise of another train pair. The *_wide names are the flat, high-band or steady
     # speech-band noises of that source (se/data.py WIDE_LIMITS); synth_wide is made per item.

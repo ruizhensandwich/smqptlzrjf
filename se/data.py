@@ -37,8 +37,20 @@ SPLITS = ("train", "validation")
 # "babble_zeroth" = several Zeroth-Korean talkers at once (tools/make_babble.py), built from the
 # training speech pool only: the 10 speakers left out of that pool are the talkers of the hard
 # set's babble subset and are never part of it.
+# "wham" = WHAM! noise (recordings in cafes, restaurants, bars, parks...; CC BY-NC 4.0), training
+# split only (tools/make_wham_noise.py).
+# "human" = human sounds of the 100 Nonspeech Sounds that the course data leave out
+# (tools/make_human_noise.py), without the five crowd sounds kept for checking.
 EXTERNAL_NOISE = {"esc50": "external/esc50/train_noise_16k.npy",
-                  "babble_zeroth": "external/zeroth/babble_noise_16k.npy"}
+                  "babble_zeroth": "external/zeroth/babble_noise_16k.npy",
+                  "wham": "external/wham/train_noise_16k.npy",
+                  "human": "external/nonspeech/train_noise_16k.npy"}
+# The 26 human sounds of the 100 Nonspeech Sounds (none is in the course train or validation data).
+HUMAN_SOUNDS = {**{i: "crowd" for i in range(1, 18)}, 83: "cough", 84: "cough", 85: "cough",
+                87: "snore", 89: "laugh", 90: "laugh", 91: "yawn", 92: "yawn", 93: "cry"}
+# Crowd sounds kept for the "crowd" check split only (drawn once by the teammate, seed 2026;
+# gaga00-gaga00/Hero): never in a training pool.
+HELD_OUT_HUMAN = (1, 3, 7, 11, 12)
 HELD_OUT_ESC_FOLD = 5
 HELD_OUT_ZEROTH_SPEAKERS = ("174", "183", "189", "194", "197", "203", "204", "206", "209", "217")
 # External clean speech pools for training (tools/make_external_speech.py, never committed).
@@ -107,14 +119,22 @@ def load_waveforms(split: str, root: Path | None = None, rebuild: bool = False) 
     return w
 
 
+def human_name(code: int) -> str:
+    """How a Nonspeech sound is written in the human pool's list."""
+    return f"n{int(code)}.wav"
+
+
 def load_external_noise(name: str, root: Path | None = None) -> torch.Tensor:
     """The pool `name` as float32 [clips, samples]; its list must not contain held-out material
-    (ESC-50 fold 5; for babble, the Zeroth speakers of the hard set's babble subset)."""
+    (ESC-50 fold 5; for babble, the Zeroth speakers of the hard set's babble subset; for WHAM!,
+    anything outside its training split; for human
+    sounds, the five held-out crowd sounds)."""
     if name not in EXTERNAL_NOISE:
         raise ValueError(f"unknown external noise {name!r}; known: {sorted(EXTERNAL_NOISE)}")
     path = (root or data_root()) / EXTERNAL_NOISE[name]
     if not path.is_file():
-        tool = "make_babble.py" if name == "babble_zeroth" else "make_external_noise.py --fetch"
+        tool = {"babble_zeroth": "make_babble.py", "wham": "make_wham_noise.py --zip wham_noise.zip",
+                "human": "make_human_noise.py --zip Nonspeech.zip --fetch"}             .get(name, "make_external_noise.py --fetch")
         raise FileNotFoundError(f"{path} is missing: run python tools/{tool}")
     with open(path.with_suffix(".csv"), encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
@@ -123,6 +143,14 @@ def load_external_noise(name: str, root: Path | None = None) -> torch.Tensor:
         if not talkers or talkers & set(HELD_OUT_ZEROTH_SPEAKERS):
             raise ValueError(f"{path} lists no talker or one of the hard set's babble talkers "
                              f"{sorted(talkers & set(HELD_OUT_ZEROTH_SPEAKERS))}")
+    elif name == "wham":
+        if not rows or {r["split"] for r in rows} != {"tr"}:
+            raise ValueError(f"{path} must list clips of WHAM!'s training split (tr) only")
+    elif name == "human":
+        allowed = {human_name(c) for c in set(HUMAN_SOUNDS) - set(HELD_OUT_HUMAN)}
+        if not rows or not {r["filename"] for r in rows} <= allowed:
+            raise ValueError(f"{path} must list human Nonspeech sounds other than the held-out "
+                             f"crowd sounds {HELD_OUT_HUMAN} only")
     elif HELD_OUT_ESC_FOLD in {int(r["fold"]) for r in rows}:
         raise ValueError(f"{path} contains fold {HELD_OUT_ESC_FOLD}, the newnoise evaluation noise")
     return torch.from_numpy(np.load(path, allow_pickle=False).astype(np.float32) / 32768.0)

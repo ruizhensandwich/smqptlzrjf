@@ -119,7 +119,7 @@ def main(argv=None) -> int:
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--weights", type=Path, default=SUBMISSION_WEIGHTS)
     ap.add_argument("--split", choices=["validation", "train", "newnoise", "hard", "lowband", "tau", "taulow",
-                                        "snrsweep", "all"],
+                                        "snrsweep", "crowd", "all"],
                     default="validation",
                     help="newnoise = validation speech with unseen noise (tools/make_newnoise.py); "
                          "hard = validation speech at low SNR, unseen noise, babble, reverb "
@@ -127,6 +127,7 @@ def main(argv=None) -> int:
                          "tau = validation speech with held-out TAU urban scene noise "
                          "(tools/make_tau_split.py, never trained on, one line per scene); "
                          "taulow = the same at -5 / 0 dB (make_tau_split.py --low); "
+                         "crowd = validation speech with held-out crowd sounds (tools/make_human_noise.py --split); "
                          "snrsweep = course and TAU noise at -5..15 dB (tools/make_snr_sweep.py); "
                          "all = train + validation, and newnoise if it has been built")
     ap.add_argument("--n", type=int, default=0, help="only the first n files (0 = all)")

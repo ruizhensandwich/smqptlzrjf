@@ -1,0 +1,90 @@
+{
+  "model": "tflocoformer",
+  "model_args": {},
+  "loss": "tflocoformer",
+  "init_weights": "weights/candidates/tflocoformer_v8.pt",
+  "data": {
+    "segment_seconds": 2.0,
+    "remix_prob": 0.5,
+    "gain_db": [
+      0.0,
+      0.0
+    ],
+    "reverb_prob": 0.2,
+    "reverb_rt60": [
+      0.2,
+      0.6
+    ],
+    "remix_recipes": [
+      {
+        "share": 0.5,
+        "speech": "course",
+        "noise": "train",
+        "snr_db": [
+          -5.0,
+          20.0
+        ]
+      },
+      {
+        "share": 0.25,
+        "speech": "course",
+        "noise": "esc50",
+        "snr_db": [
+          -5.0,
+          20.0
+        ]
+      },
+      {
+        "share": 0.25,
+        "speech": "course",
+        "noise": "human",
+        "snr_db": [
+          -5.0,
+          20.0
+        ]
+      }
+    ]
+  },
+  "train": {
+    "seed": 1234,
+    "batch_size": 2,
+    "val_batch_size": 4,
+    "accum_steps": 2,
+    "optimizer": "adamw",
+    "lr": 5e-05,
+    "min_lr": 5e-06,
+    "adam_betas": [
+      0.9,
+      0.999
+    ],
+    "weight_decay": 0.01,
+    "scheduler": "cosine",
+    "warmup_steps": 200,
+    "grad_clip": 5.0,
+    "freeze": [],
+    "grad_checkpoint": false,
+    "max_epochs": 30,
+    "min_epochs": 8,
+    "patience": 8,
+    "min_delta": 0.01,
+    "select_by": [
+      "newnoise",
+      "hard:newlow"
+    ],
+    "watch": [
+      "tau",
+      "taulow",
+      "hard:babble",
+      "hard:reverb"
+    ],
+    "expect_epoch0": {
+      "validation": 3.297,
+      "newnoise": 3.424
+    },
+    "expect_tolerance": 0.005,
+    "ema_decay": 0.999,
+    "save_every_epoch": false,
+    "save_epochs": []
+  },
+  "note": "Stage 10, experiment H1 (human sounds in training). One change against stage 6-A (tflocoformer_ft_6a): the remixed items that took ESC-50 noise (a quarter of all items) now take ESC-50 folds 1-4 or human sounds half and half (an eighth of all items each). Human sounds = 21 of the 26 human sounds of the 100 Nonspeech Sounds (crowd, cough, snore, laugh, yawn, cry; tools/make_human_noise.py); crowd N1 N3 N7 N11 N12 are held out for the crowd check split and refused by the loader. Everything else as in 6-A, record-only sets as in W1. Reasons: the course data use 74 of the 100 Nonspeech Sounds, every one except these 26, and 14 of the 15 NOISEX-92 noises, every one except babble, while the hidden test holds noise that is not in the course data; the teammate's same change on the MP-SENet member (gaga00-gaga00/Hero) raised PESQ on the held-out crowd sounds by +0.04 to +0.07 alone but +0.005 in the ensemble, where that member weighs 0.3, and TF-Locoformer weighs 0.5 and gives the phase. The comparison that counts is the L slot of the ensemble on the six sets and the crowd split against the 6-A weights (W1 is the reference for 'half the ESC-50 share replaced by something else')."
+}

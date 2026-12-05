@@ -56,7 +56,7 @@ EXPECTED_SAMPLES = 48_000          # notice: evaluation inputs are 16 kHz mono, 
 GIT_ENV = {**os.environ, "GIT_TERMINAL_PROMPT": "0", "GCM_INTERACTIVE": "never"}
 # outside data named in a config -> the words README's outside-data table must hold
 OUTSIDE_DATA = {"esc50": "ESC-50", "zeroth": "Zeroth-Korean", "babble_zeroth": "Zeroth-Korean",
-                "esc50_wide": "ESC-50"}
+                "esc50_wide": "ESC-50", "wham": "WHAM!", "human": "100 Nonspeech Sounds"}
 
 
 class Report:
